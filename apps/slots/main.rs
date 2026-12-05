@@ -380,9 +380,15 @@ fn main(lsb_mhz: u32) -> i32 {
     }
     log!(s.slots.count, " slots, on the unit: ", here.map_or(-1, |h| h as i32));
     let mut pending = s.slots.pending();
+    // The slots' list, on the slot the unit holds (or a stopped load's), else on the first slot.
     let mut view = View::Slots;
-    let mut selection = pending.or(here).map_or(0, |i| i + 1);
-    if let Some(i) = pending.or(here)
+    let mut selection = match pending.or(here) {
+        Some(i) if !s.slots.list[i].package => screens::place(s.slots, view, i),
+        _ if s.slots.slot_count() > 0 => 1,
+        _ => 0,
+    };
+    // A stopped install is finished from the firmware files' list.
+    if let Some(i) = pending
         && s.slots.list[i].package
     {
         view = View::Firmware;
