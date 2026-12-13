@@ -100,6 +100,7 @@ test:
 	python3 tests/app_tar_test.py
 	python3 tests/card_zip_test.py
 	python3 tests/fat_write_test.py
+	python3 tests/files_test.py
 	python3 tests/canvas_test.py
 	$(foreach t,$(APP_TESTS),python3 $(t) &&) true
 # What an app adds to the build: apps/<app>/app.mk, with its tests in APP_TESTS, and anything its build makes.
@@ -205,7 +206,7 @@ usbdisk_LICENSES := LICENSES/OFL-1.1-Barlow.txt
 picker_LICENSES := LICENSES/OFL-1.1-Barlow.txt
 unbrick_LICENSES := m-unbricker/web/LICENSES/DejaVu-fonts.txt
 wifi_LICENSES := LICENSES/Apache-2.0.txt LICENSES/OFL-1.1-Barlow.txt
-share_LICENSES := LICENSES/Apache-2.0.txt LICENSES/OFL-1.1-Barlow.txt apps/share/c/fatfs/LICENSE.txt
+share_LICENSES := LICENSES/Apache-2.0.txt LICENSES/OFL-1.1-Barlow.txt
 notice = sed 's|@SOURCE@|$(SOURCE)|' apps/$(1)/NOTICE.TXT > $(2); for l in $($(1)_LICENSES); do printf '\n' >> $(2); cat $$l >> $(2); done
 
 # make card BOARD=smk37: build/smk37/card/MBOOT, the launcher and these apps in their folders, to copy to a card.

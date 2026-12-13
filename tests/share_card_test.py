@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""apps/share's card (cardfs.rs over c/share_fs.c and FatFs) on the computer (tests/share_card_host.rs), on images made
-by mkfs.fat, which fsck.fat checks after; mtools reads a file back. Needs dosfstools, mtools and a C compiler (the
-host's cc); without them, says so and passes."""
+"""apps/share's card (cardfs.rs on kit/files.rs) on the computer (tests/share_card_host.rs), on images made
+by mkfs.fat, which fsck.fat checks after; mtools reads a file back. Needs dosfstools and mtools; without them, says so and passes."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,15 +9,15 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host import build  # noqa: E402
 
-missing = [t for t in ('mkfs.fat', 'fsck.fat', 'mtype', 'cc') if not shutil.which(t)]
+missing = [t for t in ('mkfs.fat', 'fsck.fat', 'mtype') if not shutil.which(t)]
 if missing:
     print(f'share card SKIPPED: needs {", ".join(missing)}')
     sys.exit(0)
 host = build('share_card_host')
 with tempfile.TemporaryDirectory() as tmp:
     card, full = Path(tmp)/'card.img', Path(tmp)/'full.img'
-    # FAT32 with clusters of 1 KiB (FatFs takes a volume as FAT32 from 65526 clusters), and a 2 MiB FAT12 to fill.
-    for image, mb, args in ((card, 80, ['-F', '32', '-s', '2']), (full, 2, ['-F', '12'])):
+    # FAT32 with clusters of 1 KiB, and a small one to fill.
+    for image, mb, args in ((card, 80, ['-F', '32', '-s', '2']), (full, 34, ['-F', '32', '-s', '1'])):
         with open(image, 'wb') as f:
             f.truncate(mb << 20)
         subprocess.run(['mkfs.fat', *args, str(image)], check=True, capture_output=True)

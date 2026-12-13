@@ -11,10 +11,12 @@ struct Sim {
     write_hook: Option<fn(u32) -> bool>,
     stream_at: u32,
     write_at: u32,
+    /// Called with each sector written.
+    write_log: Option<fn(u32, &[u8; 512])>,
 }
 
 static SIM: Global<Sim> =
-    Global::new(Sim { image: core::ptr::null_mut(), sectors: 0, read_hook: None, write_hook: None, stream_at: 0, write_at: 0 });
+    Global::new(Sim { image: core::ptr::null_mut(), sectors: 0, read_hook: None, write_hook: None, stream_at: 0, write_at: 0, write_log: None });
 
 fn sim() -> &'static mut Sim {
     // Safety: the tests run one at a time (--test-threads=1), and each function here takes it once.
@@ -34,6 +36,11 @@ pub fn hooks(read: Option<fn(u32) -> bool>, write: Option<fn(u32) -> bool>) {
     let s = sim();
     s.read_hook = read;
     s.write_hook = write;
+}
+
+/// What's called after each write, with its sector and what was written.
+pub fn write_log(log: Option<fn(u32, &[u8; 512])>) {
+    sim().write_log = log;
 }
 
 fn sector(n: u32, writing: bool) -> Option<&'static mut [u8; 512]> {
@@ -60,7 +67,11 @@ pub fn read(n: u32, data: &mut [u8; 512]) -> bool {
 }
 
 pub fn write(n: u32, data: &[u8; 512]) -> bool {
-    sector(n, true).map(|s| s.copy_from_slice(data)).is_some()
+    let done = sector(n, true).map(|s| s.copy_from_slice(data)).is_some();
+    if let Some(log) = sim().write_log.filter(|_| done) {
+        log(n, data);
+    }
+    done
 }
 
 pub fn stream_start(n: u32) -> bool {

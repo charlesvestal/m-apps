@@ -56,6 +56,7 @@ The drivers are m-bootloader's Rust crate (the `m-bootloader` submodule, `rust/s
 | `kit::mboot::usb_midi` | A polled USB-MIDI device on USB0 |
 | `kit::card` | The SD card on a modded unit, with CRCs and a clock probe |
 | `kit::fat` | `Volume`: reading and writing FAT32 on it, in an order that survives losing power, with long names in UTF-8 |
+| `kit::fat::files` | `Files`: files by path, for an app that changes them as a computer does: writing anywhere in one, growing, cutting, renaming, listing |
 | `kit::load` | Loading an app or the launcher from the card, and META.TXT |
 | `kit::keys`, `kit::textentry` | The whole key matrix, and typing on the piano keys |
 | `kit::audio` | Sound out, polled: fill a half buffer when one comes free |

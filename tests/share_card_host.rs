@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! apps/share/cardfs.rs and c/share_fs.c (FatFs) on a computer, on card images made by mkfs.fat: what the SMB server
+//! apps/share/cardfs.rs (on kit/files.rs) on a computer, on card images made by mkfs.fat: what the SMB server
 //! asks of the card, as macOS's Finder asks it (long names, writes growing a file, a rename over a file, a name's case
 //! changed), and the errors it has to tell apart (not found, exists, a folder not empty, the card full).
 //!
@@ -13,9 +13,9 @@ mod smb;
 mod cardfs;
 
 use cardfs::CardFs;
+use kit::fat::files::Files;
 use smb::status::*;
 use smb::{Fs, Stat};
-use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static FAILED: AtomicBool = AtomicBool::new(false);
@@ -29,16 +29,25 @@ macro_rules! check {
     };
 }
 
-unsafe extern "C" {
-    fn share_disk_open(path: *const u8) -> i32;
-    fn sf_mount() -> i32;
-    fn sf_unmount();
+/// The image on the card, mounted.
+fn mount(image: &str) -> CardFs {
+    let bytes: &'static mut [u8] = std::fs::read(image).unwrap().leak();
+    let sectors = (bytes.len() / 512) as u32;
+    *IMAGE.lock().unwrap() = (bytes.as_ptr() as usize, bytes.len());
+    kit::card::attach(bytes);
+    let mut fs = CardFs(Files::new());
+    check!(fs.0.mount(sectors).is_ok());
+    fs
 }
 
-fn mount(image: &str) -> bool {
-    let p = CString::new(image).unwrap_or_default();
-    unsafe { share_disk_open(p.as_ptr().cast()) == 0 && sf_mount() == 0 }
+/// What's on the card, into the image's file.
+fn save(image: &str) {
+    let (at, n) = *IMAGE.lock().unwrap();
+    // Safety: what mount() leaked.
+    std::fs::write(image, unsafe { std::slice::from_raw_parts(at as *const u8, n) }).unwrap();
 }
+
+static IMAGE: std::sync::Mutex<(usize, usize)> = std::sync::Mutex::new((0, 0));
 
 fn names(fs: &mut CardFs, path: &str) -> Vec<(String, Stat)> {
     let mut v = Vec::new();
@@ -70,8 +79,7 @@ fn read_all(fs: &mut CardFs, path: &str) -> Vec<u8> {
 }
 
 fn card(image: &str) {
-    check!(mount(image));
-    let mut fs = CardFs;
+    let mut fs = mount(image);
     let (total, free) = fs.space();
     check!(total > 60 << 20 && free > 0 && free <= total);
     check!(fs.stat("").is_ok_and(|s| s.dir));
@@ -155,19 +163,17 @@ fn card(image: &str) {
     let deep = "x/".repeat(160);
     check!(fs.stat(&deep).is_err());
     fs.flush();
-    unsafe { sf_unmount() };
+    save(image);
 
     // Mounted again: all of it is there.
-    check!(mount(image));
+    let mut fs = mount(image);
     check!(read_all(&mut fs, long) == new);
     check!(names(&mut fs, "Samples/Drums").len() == 42);
     check!(fs.stat("Samples/Drums/gap.bin").is_ok_and(|s| s.size == 9000));
-    unsafe { sf_unmount() };
 }
 
 fn full(image: &str) {
-    check!(mount(image));
-    let mut fs = CardFs;
+    let mut fs = mount(image);
     let (_, free) = fs.space();
     check!(free > 0);
     // Written until the card is full: the error says so, and what fitted reads back.
@@ -193,7 +199,7 @@ fn full(image: &str) {
     // A file made after, with the card nearly full: fine.
     check!(fs.create("small.txt", false).is_ok() && fs.write("small.txt", 0, b"hello").is_ok());
     fs.flush();
-    unsafe { sf_unmount() };
+    save(image);
 }
 
 /// FAT dates and times as Windows' FILETIMEs: the share's clock for every file.

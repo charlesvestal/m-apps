@@ -4,8 +4,7 @@
 //! then serves the card by SMB2, as a guest: in Finder, Go > Connect to Server, smb://ADDRESS/card. REC leaves.
 //!
 //! The parts: the radio and IP layer are the WiFi app's (apps/wifi, with TCP let through), tcp.rs the server's TCP,
-//! serve.rs SMB over it, smb.rs the protocol, cardfs.rs and c/share_fs.c the card's files by path, on FatFs (c/fatfs,
-//! ChaN's), whose disk is kit::card (below).
+//! serve.rs SMB over it, smb.rs the protocol, cardfs.rs the card's files by path, on the kit's (kit/files.rs).
 #![no_std]
 #![cfg_attr(target_arch = "pi32v2", feature(asm_experimental_arch))]
 #![cfg_attr(target_arch = "pi32v2", feature(optimize_attribute))]
@@ -51,11 +50,13 @@ mod smb;
 mod tcp;
 
 use bsp::fm1_time;
+use cardfs::CardFs;
 use kit::board::{KEY_RECOVERY, board_init, board_keys, board_restore};
 use kit::canvas::Hooks;
+use kit::fat::files::Files;
 use kit::hw::{Reg, bit, sync_cpu};
 use kit::platform::{hal_delay_us, hal_timer_clock};
-use kit::{Aligned, Global, app, card, display, log};
+use kit::{Global, app, card, display, log};
 use net::{Radio, Segments};
 use network::Joined;
 use serve::Serve;
@@ -89,75 +90,9 @@ static LIST: Global<List> = Global::new(List::new());
 #[unsafe(link_section = ".dma")]
 static TEXT: Global<[u8; 4096]> = Global::new([0; 4096]);
 
-// ---- the card, as FatFs's disk ----
+// ---- the card ----
 
-static BOUNCE: Global<Aligned<512>> = Global::new(Aligned([0; 512]));
-
-/// FatFs's disk: the card, started already (card::start_card) and open while FatFs runs.
-#[unsafe(no_mangle)]
-pub extern "C" fn disk_initialize(_drive: u8) -> u8 {
-    0
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn disk_status(_drive: u8) -> u8 {
-    0
-}
-/// # Safety
-/// FatFs gives a buffer of count sectors.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn disk_read(_drive: u8, buff: *mut u8, sector: u32, count: u32) -> i32 {
-    for k in 0..count {
-        // Safety: FatFs's buffer has count sectors; the bounce buffer is only used here, one call at a time.
-        unsafe {
-            let p = buff.add(k as usize * 512);
-            if p as usize & 3 == 0 {
-                if !card::read(sector + k, &mut *(p as *mut [u8; 512])) {
-                    return 1;
-                }
-            } else {
-                let b = &mut BOUNCE.get().0;
-                if !card::read(sector + k, b) {
-                    return 1;
-                }
-                core::ptr::copy_nonoverlapping(b.as_ptr(), p, 512);
-            }
-        }
-    }
-    0
-}
-/// # Safety
-/// FatFs gives a buffer of count sectors.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn disk_write(_drive: u8, buff: *const u8, sector: u32, count: u32) -> i32 {
-    for k in 0..count {
-        // Safety: as disk_read.
-        unsafe {
-            let p = buff.add(k as usize * 512);
-            let ok = if p as usize & 3 == 0 {
-                card::write(sector + k, &*(p as *const [u8; 512]))
-            } else {
-                let b = &mut BOUNCE.get().0;
-                core::ptr::copy_nonoverlapping(p, b.as_mut_ptr(), 512);
-                card::write(sector + k, b)
-            };
-            if !ok {
-                return 1;
-            }
-        }
-        app::feed();
-    }
-    0
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn disk_ioctl(_drive: u8, _cmd: u8, _buff: *mut u8) -> i32 {
-    0
-}
-
-unsafe extern "C" {
-    fn sf_mount() -> i32;
-    fn sf_unmount();
-    fn sf_read(path: *const u8, off: u32, to: *mut u8, n: u32, got: *mut u32) -> i32;
-}
+static CARD: Global<CardFs> = Global::new(CardFs(Files::new()));
 
 fn card_on(lsb: u32) {
     card::open(lsb);
@@ -287,8 +222,8 @@ fn run(lsb: u32) -> i32 {
     fm1_time::init();
     board_init(board == 2);
     // Safety: each is taken here once, the only reference to it.
-    let (tcp, serve, list, text, strip, mut radio) =
-        unsafe { (TCP.get(), SERVE.get(), LIST.get(), TEXT.get(), STRIP.get(), Radio::claim()) };
+    let (tcp, serve, fs, list, text, strip, mut radio) =
+        unsafe { (TCP.get(), SERVE.get(), CARD.get(), LIST.get(), TEXT.get(), STRIP.get(), Radio::claim()) };
     strip.forget();
     let mut screen = Screen {
         strip, look: Look::new(), model: Model::new(board), on: display::init(board), card: CardOff { lsb, open: false },
@@ -305,22 +240,20 @@ fn run(lsb: u32) -> i32 {
         return 1;
     }
     card::fast(lsb);
-    let m = unsafe { sf_mount() };
-    log!("card: ", sectors / 2048, " MiB, FatFs mount ", m);
-    if m != 0 {
+    let mounted = fs.0.mount(sectors);
+    log!("card: ", sectors / 2048, " MiB, ", mounted.err().unwrap_or("mounted"));
+    if mounted.is_err() {
         card::finish();
         card::close();
         screen.hold(State::NotFat, SHOW_WHY_MS);
         board_restore();
         return 1;
     }
-    let mut got = 0u32;
-    let r = unsafe { sf_read(c"WIFI.TXT".as_ptr().cast(), 0, text.as_mut_ptr(), text.len() as u32, &mut got) };
-    list.read(&text[..if r == 0 { got as usize } else { 0 }]);
+    let got = fs.0.read("WIFI.TXT", 0, text).unwrap_or(0);
+    list.read(&text[..got]);
     card::close();
     if list.count == 0 {
         card_on(lsb);
-        unsafe { sf_unmount() };
         card::finish();
         card::close();
         screen.hold(State::NoNetworks, SHOW_WHY_MS);
@@ -373,7 +306,6 @@ fn run(lsb: u32) -> i32 {
         card_on(lsb);
         screen.card.open = true;
         screen.strip.budget(SCREEN_BYTES);
-        let mut fs = cardfs::CardFs;
         let (mut looked, mut measured, mut busy_at) = (radio.now_ms(), radio.now_ms(), 0u32);
         // What was counted already: a network joined again goes on from there.
         let (mut in_before, mut out_before) = (tcp.st.bytes_in, tcp.st.bytes_out);
@@ -398,13 +330,13 @@ fn run(lsb: u32) -> i32 {
                 announced += 1;
             }
             let answered = serve.answered;
-            serve.poll(tcp, &mut radio.segments(), &mut fs, filetime(ms));
+            serve.poll(tcp, &mut radio.segments(), fs, filetime(ms));
             tcp.poll(&mut radio.segments(), ms);
             if serve.answered != answered {
                 busy_at = ms;
                 flushed = false;
             } else if !flushed && ms.wrapping_sub(busy_at) > QUIET_MS {
-                smb::Fs::flush(&mut fs);
+                smb::Fs::flush(fs);
                 flushed = true;
             }
             if ms.wrapping_sub(looked) < LOOK_EVERY_MS {
@@ -438,7 +370,7 @@ fn run(lsb: u32) -> i32 {
             screen.draw(since);
         }
         tcp.reset_all(&mut radio.segments());
-        smb::Fs::flush(&mut fs);
+        smb::Fs::flush(fs);
         card::close();
         screen.card.open = false;
         let st = tcp.st;
@@ -451,7 +383,6 @@ fn run(lsb: u32) -> i32 {
     }
     radio.off();
     card_on(lsb);
-    unsafe { sf_unmount() }; // (the file kept open is closed: it may write)
     card::finish();
     card::close();
     board_restore();

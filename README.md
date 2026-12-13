@@ -66,10 +66,13 @@ The exit status is 0 if the app returned 0, 1 if it returned something else, and
 
 `make test` runs the host tests: the code that needs no hardware (the FAT, the launcher's catalog, screens, `WIFI.TXT`, the JPEG headers), built for the computer with overflow checks and debug assertions on (`tests/<x>_host.rs`, which each `tests/<x>_test.py` builds through `tests/host.py`). There the card is an image in memory (`kit/card_sim.rs`).
 
+`tests/files_test.py` makes thousands of random changes through `kit/files.rs` and compares the card with what there should be, with `fsck.fat` and mtools, and cuts the power after every write of each kind of change. `FILES_SEEDS=200` makes it try more.
+
 `make fuzz` fuzzes the parsers of whatever comes from a card or the radio, with libFuzzer, for `FUZZ_SECONDS` each (10 by default):
 - `jpeg`: the JPEG headers;
 - `wifi_list`: `WIFI.TXT`, read, changed and written back, which must read as the same list;
 - `fat`: the FAT code and the launcher's catalog on any card image;
+- `files`: files written, renamed, cut and removed by path on any card image;
 - `qoi`: the launcher's icons;
 - `meta`: `META.TXT`;
 - `frames`: beacons, data frames through to ARP, DHCP and UDP, and the station's management responses and WPA2 key messages, in each state it waits in; with a server's TCP and mDNS on, what's picked out for it;
@@ -299,7 +302,7 @@ Card Share: the unit's SD card as a network drive, over WiFi. It joins the netwo
 - **The name:** an mDNS responder answers for `fm-1.local`, and DNS-SD lists the share as `FM-1` (`_smb._tcp`), so Finder shows it under Network (`apps/share/mdns.rs`). It announces itself once joined.
 - **SMB** is SMB2, dialects 2.0.2 and 2.1, written from Microsoft's specifications (MS-SMB2, MS-FSCC, MS-NLMP, MS-SPNG), with no code from Samba or ksmbd: guest sessions through NTLMSSP, with no signing; compound requests; reads and writes of up to 16 KiB; the share `CARD`, and `IPC$` with the `srvsvc` pipe's `NetShareEnumAll`, so a computer can list the shares (`apps/share/smb.rs`). Up to 16 files open.
 - **TCP** is its own, the server side only, on the WiFi app's IP layer (`apps/share/tcp.rs`, ported from fm1-base's `wifi_tcp.c`): one port, two connections, each with a 32 KiB receive ring and a 16 KiB send ring; timestamps, one block held beyond a gap and told by SACK, going back on a timeout, a third duplicate ACK sending again. With both connections taken, a new one takes the one quiet longest, after 2 s, as macOS connects again when it needs to.
-- **The card's files** are through [FatFs](http://elm-chan.org/fsw/ff/) (ChaN's, R0.16, in C, built with the toolchain's clang), by path (`apps/share/c/share_fs.c`, `cardfs.rs`), as SMB needs what `kit::fat` doesn't do: writing a file as it grows, renaming, cutting a file short. FAT12, FAT16 and FAT32; not exFAT. What's written is flushed when a file is closed, on a FLUSH, after 1 s with nothing coming in, and on leaving.
+- **The card's files** are the kit's, by path (`kit/files.rs`, `cardfs.rs`): long names, writing a file as it grows, renaming, cutting a file short. FAT32 only, as everything in the kit. What's written is flushed when a file is closed, on a FLUSH, after 1 s with nothing coming in, and on leaving.
 - **The clock:** started from the card at 360 MHz, it drops to 320 MHz for the radio, as `wifi` does, and goes back before returning.
 - **Anyone on the network can read and write the card** while it runs: there's no password.
 
@@ -317,9 +320,9 @@ MIT, as m-bootloader is. See [LICENSE](LICENSE). Some parts have their own licen
 - `kit/textentry.rs` is MPL-2.0, adapted from Charles Vestal's [fm1-radio](https://github.com/charlesvestal/fm1-radio) password page.
 - `unbrick` is built from the `m-unbricker` submodule (MIT). It holds glyphs rendered from DejaVu Sans (Bitstream Vera licence and public domain), and its own list in `m-unbricker/THIRD-PARTY.md`.
 - `apps/wifi`'s radio and WiFi stack are from fm1-base and felucca-bsp: MPL-2.0, "GPL-3.0-only OR MPL-2.0" (taken here as MPL-2.0), and Apache-2.0 for three files from JieLi's SDK. `apps/wifi/net.rs` is MPL-2.0, as it follows fm1-base's `wifi_own.c`. `apps/wifi/bsp/README.md` lists them.
-- `apps/share` is MPL-2.0, with the WiFi app's stack (above) and [FatFs](http://elm-chan.org/fsw/ff/) in `apps/share/c/fatfs` (ChaN's licence, one clause, `apps/share/c/fatfs/LICENSE.txt`).
+- `apps/share` is MPL-2.0, with the WiFi app's stack (above).
 - `kit/font_data.rs` is Barlow Semi Condensed, under the SIL Open Font License 1.1 (`LICENSES/OFL-1.1-Barlow.txt`), as 4-bit alpha made by fm1-base's `tools/gen_font.py`.
 
 The MPL-2.0 and Apache-2.0 texts are in `LICENSES/`, with the font's licence.
 
-**A built app carries its own notice.** An app with any of these in it has a `NOTICE.TXT` beside it on the card and in its release tar, as these licences ask of a copy given to someone: what's under which licence, by whom, a link to the source it was built from, and the font licences in full. `make card` writes it from `apps/<app>/NOTICE.TXT`, with `@SOURCE@` made the commit's (or tag's) address, then each file in `<app>_LICENSES` in the `Makefile`. The launcher's is `apps/picker/NOTICE.TXT`, in `/MBOOT`. Today these have one: `tone` and `mp3` (MPL-2.0 sound output; `mp3` also credits minimp3), `slots` (MPL-2.0 keys and typing, the Barlow font), `usbdisk` and the launcher (the Barlow font), `unbrick` (the DejaVu glyphs), `wifi` (the MPL-2.0 and Apache-2.0 radio and WiFi stack, keys and typing, the Barlow font; the Apache-2.0 text in full), and `share` (the same stack, the Barlow font, and FatFs with its licence). An app using none of them needs no notice: `hello`, `crashtest`, `hangtest` and `jpeg` are MIT throughout.
+**A built app carries its own notice.** An app with any of these in it has a `NOTICE.TXT` beside it on the card and in its release tar, as these licences ask of a copy given to someone: what's under which licence, by whom, a link to the source it was built from, and the font licences in full. `make card` writes it from `apps/<app>/NOTICE.TXT`, with `@SOURCE@` made the commit's (or tag's) address, then each file in `<app>_LICENSES` in the `Makefile`. The launcher's is `apps/picker/NOTICE.TXT`, in `/MBOOT`. Today these have one: `tone` and `mp3` (MPL-2.0 sound output; `mp3` also credits minimp3), `slots` (MPL-2.0 keys and typing, the Barlow font), `usbdisk` and the launcher (the Barlow font), `unbrick` (the DejaVu glyphs), `wifi` (the MPL-2.0 and Apache-2.0 radio and WiFi stack, keys and typing, the Barlow font; the Apache-2.0 text in full), and `share` (the same stack and the Barlow font). An app using none of them needs no notice: `hello`, `crashtest`, `hangtest` and `jpeg` are MIT throughout.
