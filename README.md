@@ -106,6 +106,8 @@ A crash line looks like `CRASH: cause 00000001 near 01c30426, last call from 01c
 
 `make run APP=crashtest`, `make run APP=panictest` and `make run APP=hangtest` test it. All three should exit with 2.
 
+`make run APP=filetest RUN_FLAGS="--timeout 120"` tries `kit/files.rs` on a real card, in a folder of its own, `/FILETEST`, which it removes. It logs how long each step took, and should exit with 0.
+
 ## Write an app
 
 Add a folder in `apps/`, add its name to `APPS` in the `Makefile`, and write `apps/<name>/main.rs`:
