@@ -13,6 +13,9 @@
 //! Call [`Volume::commit`] at the end, which updates the volume's count of free clusters.
 use crate::{Aligned, card};
 
+#[path = "files.rs"]
+pub mod files;
+
 /// What to show when something fails.
 pub type Error = &'static str;
 pub type Result<T> = core::result::Result<T, Error>;
@@ -124,7 +127,7 @@ fn looks_fat32(b: &[u8; SECTOR]) -> bool {
 }
 
 /// Where a directory walk is, for what a visit finds.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Walk {
     sector: u32,
     previous: u32,
@@ -276,9 +279,10 @@ fn cmp_upper(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
     a.iter().map(|&c| up(c)).cmp(b.iter().map(|&c| up(c)))
 }
 
-/// Stops between characters, and leaves a terminator.
-fn long_name_utf8(units: &[u16], out: &mut [u8; NAME_BYTES]) {
+/// Stops between characters, and leaves a terminator. False if there wasn't room for all of it.
+fn long_name_utf8(units: &[u16], out: &mut [u8]) -> bool {
     let mut at = 0;
+    let mut whole = true;
     let mut i = 0;
     while i < LONG_PIECE * MOST_LONG_PIECES && units[i] != 0 && units[i] != 0xffff {
         let mut c = u32::from(units[i]);
@@ -295,7 +299,8 @@ fn long_name_utf8(units: &[u16], out: &mut [u8; NAME_BYTES]) {
             0x800..0x10000 => 3,
             _ => 4,
         };
-        if at + n >= NAME_BYTES {
+        if at + n >= out.len() {
+            whole = false;
             break;
         }
         const LEAD: [u8; 5] = [0, 0, 0xc0, 0xe0, 0xf0];
@@ -311,6 +316,7 @@ fn long_name_utf8(units: &[u16], out: &mut [u8; NAME_BYTES]) {
         i += 1;
     }
     out[at] = 0;
+    whole
 }
 
 /// A computer may keep a short name's case in two bits of its entry, rather than a long name. Bytes past ASCII are
@@ -411,7 +417,8 @@ impl Volume {
         self.root = le32(b, 44);
         self.fat_sectors = fat_size;
         self.fat_copies = fats;
-        self.info_sector = if le16(b, 48) != 0 { base + le16(b, 48) } else { 0 };
+        // It comes before the FAT. Anywhere else it's not one to write to.
+        self.info_sector = if (1..reserved).contains(&le16(b, 48)) { base + le16(b, 48) } else { 0 };
         self.fat_cached = NO_SECTOR;
         self.fat_dirty = false;
         self.cursor_cluster = 0;
@@ -506,6 +513,7 @@ impl Volume {
         true
     }
 
+    #[cfg_attr(target_arch = "pi32v2", optimize(speed))]
     fn long_piece(&mut self, w: &mut Walk, e: &[u8]) {
         let piece = u32::from(e[0] & (LONG_FLAG_LAST - 1));
         if e[0] & LONG_FLAG_LAST != 0 {
@@ -939,28 +947,16 @@ impl Volume {
         if !long_name_ok(long_name) {
             return Err(BAD_NAME);
         }
-        let length = long_name.len();
-        let pieces = length.div_ceil(LONG_PIECE);
+        let pieces = long_name.len().div_ceil(LONG_PIECE);
+        for (to, &c) in self.long_units.iter_mut().zip(long_name) {
+            *to = u16::from(c);
+        }
         put_entry(&mut self.added[pieces * ENTRY..(pieces + 1) * ENTRY], name, attributes, start, size);
         let sum = short_sum(&self.added[pieces * ENTRY..]);
         for p in 0..pieces {
             // The last piece comes first.
-            let piece = pieces - p;
             let e = &mut self.added[p * ENTRY..(p + 1) * ENTRY];
-            e.fill(0);
-            e[0] = piece as u8 | if p == 0 { LONG_FLAG_LAST } else { 0 };
-            e[11] = LONG_ATTRIBUTES;
-            e[13] = sum;
-            for (i, &place) in LONG_PLACES.iter().enumerate() {
-                let at = (piece - 1) * LONG_PIECE + i;
-                // The name, a zero after it if there's room, then 0xFFFF.
-                let unit = match at.cmp(&length) {
-                    core::cmp::Ordering::Less => u16::from(long_name[at]),
-                    core::cmp::Ordering::Equal => 0,
-                    core::cmp::Ordering::Greater => 0xffff,
-                };
-                put16(e, place, unit);
-            }
+            put_piece(e, &self.long_units[..long_name.len()], pieces - p, sum);
         }
         self.add_entries(directory, pieces + 1)
     }
@@ -1027,6 +1023,19 @@ impl Volume {
         self.release(found.start)
     }
 
+    /// A cluster for a new folder in `parent`, with nothing in it but . and .., which no folder names yet.
+    fn blank_folder(&mut self, parent: u32) -> Result<u32> {
+        let made = self.reserve(self.cluster_bytes())?;
+        self.blank_cluster(made)?;
+        // Its own entries, where a parent that's the root counts as cluster 0.
+        let up = if parent == self.root { 0 } else { parent };
+        self.block.0.fill(0);
+        put_entry(&mut self.block.0[..ENTRY], b".          ", ATTR_FOLDER, made, 0);
+        put_entry(&mut self.block.0[ENTRY..2 * ENTRY], b"..         ", ATTR_FOLDER, up, 0);
+        self.write_block(self.cluster_sector(made))?;
+        Ok(made)
+    }
+
     /// Finds or makes a folder.
     pub fn make_folder(&mut self, cluster: &mut u32, name: &[u8; 11]) -> Result<()> {
         let (found, _) = self.walk_for(*cluster, &mut FindFolder(name))?;
@@ -1034,14 +1043,7 @@ impl Volume {
             *cluster = f.start;
             return Ok(());
         }
-        let made = self.reserve(self.cluster_bytes())?;
-        self.blank_cluster(made)?;
-        // Its own entries, where a parent that's the root counts as cluster 0.
-        let parent = if *cluster == self.root { 0 } else { *cluster };
-        self.block.0.fill(0);
-        put_entry(&mut self.block.0[..ENTRY], b".          ", ATTR_FOLDER, made, 0);
-        put_entry(&mut self.block.0[ENTRY..2 * ENTRY], b"..         ", ATTR_FOLDER, parent, 0);
-        self.write_block(self.cluster_sector(made))?;
+        let made = self.blank_folder(*cluster)?;
         self.add(*cluster, name, ATTR_FOLDER, made, 0)?;
         *cluster = made;
         Ok(())
@@ -1097,6 +1099,20 @@ fn put_entry(e: &mut [u8], name: &[u8; 11], attributes: u8, start: u32, size: u3
     put16(e, 20, (start >> 16) as u16);
     put16(e, 26, start as u16);
     put32(e, 28, size);
+}
+
+/// One piece of a long name, the first being 1, for the short name with this checksum.
+fn put_piece(e: &mut [u8], units: &[u16], piece: usize, sum: u8) {
+    e.fill(0);
+    e[0] = piece as u8 | if piece * LONG_PIECE >= units.len() { LONG_FLAG_LAST } else { 0 };
+    e[11] = LONG_ATTRIBUTES;
+    e[13] = sum;
+    for (i, &place) in LONG_PLACES.iter().enumerate() {
+        // The name, a zero after it if there's room, then 0xFFFF.
+        let at = (piece - 1) * LONG_PIECE + i;
+        let after = if at == units.len() { 0 } else { 0xffff };
+        put16(e, place, units.get(at).copied().unwrap_or(after));
+    }
 }
 
 /// Whether add_named() takes a long name, to ask before anything is written: printable ASCII, not \ / : * ? " < > |,

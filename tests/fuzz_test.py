@@ -286,6 +286,15 @@ def share_mdns_seeds(folder):
         q = struct.pack('>HHHHHH', 0, 0, 1, 0, 0, 0) + name(n) + struct.pack('>HH', kind, 0x8001)
         (folder/f'q{i}').write_bytes(bytes([250, 1]) + q)
 
+def files_seeds(folder):
+    """The cards of fat_seeds, each with a few things to do after it."""
+    fat_seeds(folder)
+    for card in list(folder.iterdir()):
+        data = card.read_bytes()
+        for i in range(4):
+            acts = b''.join(bytes([(k*(i+1)+i) % 12, k*37+i & 255, 3+k*i & 255, (k+i) % 12 | (k & 3) << 5]) for k in range(16))
+            (folder/f'{card.name}-{i}').write_bytes(data+acts)
+
 # name: its seeds, and the longest input (16 KiB if not given)
 FUZZERS = {
     'jpeg': (jpeg_seeds,),
@@ -294,6 +303,7 @@ FUZZERS = {
     'qoi': (qoi_seeds,),
     'meta': (meta_seeds,),
     'fat': (fat_seeds, 96*1024),
+    'files': (files_seeds, 96*1024),
     'share_smb': (share_smb_seeds, 64*1024),
     'share_tcp': (share_tcp_seeds,),
     'share_mdns': (share_mdns_seeds, 1502),

@@ -22,5 +22,4 @@ laptop (apps/usbdisk/art.py) are MIT, Copyright (c) 2026 Julius Vitkauskas.
 
 The text is drawn in Barlow Semi Condensed, under the SIL Open Font License 1.1, below.
 
-FatFs (apps/share/c/fatfs), the FAT file system, is ChaN's, under its own licence, below.
 The radio's coexistence tables and calibration (Apache-2.0) are JieLi's; the licence is below.
