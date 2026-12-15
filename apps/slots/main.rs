@@ -378,7 +378,7 @@ fn main(lsb_mhz: u32) -> i32 {
     if let Some(n) = note {
         log!(n);
     }
-    log!(s.slots.count, " slots, on the unit: ", here.map_or(-1, |h| h as i32));
+    log!(s.slots.slot_count(), " slots, ", s.slots.files_total, " firmware files, on the unit: ", here.map_or(-1, |h| h as i32));
     let mut pending = s.slots.pending();
     // The slots' list, on the slot the unit holds (or a stopped load's), else on the first slot.
     let mut view = View::Slots;
@@ -387,7 +387,7 @@ fn main(lsb_mhz: u32) -> i32 {
         _ if s.slots.slot_count() > 0 => 1,
         _ => 0,
     };
-    // A stopped install is finished from the firmware files' list.
+    // A stopped install is finished from the firmware files' list, where open() moved the window to it.
     if let Some(i) = pending
         && s.slots.list[i].package
     {
@@ -401,6 +401,21 @@ fn main(lsb_mhz: u32) -> i32 {
         let items = screens::screen_items(s.slots, view);
         if selection >= items {
             selection = items - 1;
+        }
+        // The firmware files shown, and the one selected, in the window.
+        let top = screens::top_row(s.slots, view, selection);
+        if view == View::Firmware && card_ok && !s.slots.holds_files(top, top + screens::SHOWN - 1) {
+            // The unit's slot by its id, as its place in the list can move with the window.
+            let here_id = here.map(|h| s.slots.list[h].id);
+            let error = s.on_card(|slots, _, _| slots.show_files(top, top + screens::SHOWN - 1));
+            here = here_id.and_then(|id| s.slots.index_of(&id));
+            if let Some(e) = error {
+                log!("files: ", e);
+                note = Some(e);
+                view = View::Slots;
+                selection = 0;
+                continue;
+            }
         }
         pending = s.slots.pending();
         screens::screen_list(s.ui.canvas, s.slots, view, board, selection, here, pending, note.unwrap_or("").as_bytes(),

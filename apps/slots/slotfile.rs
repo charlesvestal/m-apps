@@ -22,13 +22,16 @@
 //! the progress shown and the check that firmware would start ([`Hooks`]).
 use core::cell::RefCell;
 use kit::app::feed;
-use kit::fat::{self, ATTR_ARCHIVE, Entry, Error, Named, Volume};
+use kit::fat::{self, ATTR_ARCHIVE, Bound, Entry, Error, Named, Volume};
 use kit::mboot::formats::{Flash, Nor, crc16, crc32, enc, le16, le32, put_le16, put_le32};
 use kit::Aligned;
 
 pub const SLOT_FLASH_SIZE: u32 = 0x10_0000;
 pub const SLOT_NAME_MOST: usize = 40;
 pub const MOST_SLOTS: usize = 40;
+/// The firmware files listed at once: a window on them all, after the slots in the list, which moves as the list is
+/// scrolled ([`Slots::show_files`]), so a card can hold any number.
+pub const FILES_PAGE: usize = 40;
 const SECTOR: u32 = 0x1000;
 const CARD_SECTOR: usize = 512;
 const HEADER: usize = 512;
@@ -146,6 +149,17 @@ struct Buffers {
     header: Aligned<HEADER>,
     state_block: Aligned<CARD_SECTOR>,
     named: [Named; MOST_SLOTS],
+    /// The firmware files in the window, in the card's order, which is the list's: where the window moves from.
+    files: [Named; FILES_PAGE],
+}
+
+/// Where the firmware files' window is: what it was listed from, kept so it's listed the same way again.
+#[derive(Clone, Copy)]
+enum Anchor {
+    First,
+    Last,
+    From(Named),
+    UpTo(Named),
 }
 
 pub struct Slots {
@@ -153,9 +167,15 @@ pub struct Slots {
     work: Buffers,
     pub folder: u32,
     pub has_folder: bool,
-    pub list: [Slot; MOST_SLOTS],
+    /// The slots, then the firmware files in the window.
+    pub list: [Slot; MOST_SLOTS + FILES_PAGE],
     pub count: usize,
+    /// There are more slots than the list has room for.
     pub more: bool,
+    /// The firmware files on the card, and where the window's first is among them.
+    pub files_total: usize,
+    pub files_first: usize,
+    anchor: Anchor,
     /// Ids, with no slot as all zeros.
     pub active: [u8; 8],
     pub pending: [u8; 8],
@@ -526,12 +546,16 @@ impl Slots {
                 header: Aligned([0; HEADER]),
                 state_block: Aligned([0; CARD_SECTOR]),
                 named: [Named::empty(); MOST_SLOTS],
+                files: [Named::empty(); FILES_PAGE],
             },
             folder: 0,
             has_folder: false,
-            list: [Slot::EMPTY; MOST_SLOTS],
+            list: [Slot::EMPTY; MOST_SLOTS + FILES_PAGE],
             count: 0,
             more: false,
+            files_total: 0,
+            files_first: 0,
+            anchor: Anchor::First,
             active: [0; 8],
             pending: [0; 8],
             has_state: false,
@@ -562,36 +586,20 @@ impl Slots {
     fn refresh(&mut self) -> Result<(), Error> {
         self.count = 0;
         self.more = false;
+        self.files_total = 0;
+        self.files_first = 0;
         if !self.has_folder {
             return Ok(());
         }
         let folder = self.folder;
-        // Slots, then firmware packages (NAME.fwsc, whose short names end in FWS), in the room left.
-        for package in [false, true] {
-            let room = MOST_SLOTS - self.count;
-            let extension = if package { b"FWS" } else { b"SLT" };
-            let (n, more) = self.store.volume.list_named(folder, extension, &mut self.work.named[..room])?;
-            for i in 0..n {
-                let slot = &mut self.list[self.count];
-                self.count += 1;
-                *slot = Slot::EMPTY;
-                let named = &self.work.named[i];
-                slot.file = named.file;
-                slot.id = named.file.name;
-                show_name(&mut slot.name, named.name());
-                feed();
-                if package {
-                    slot.package = true;
-                    self.store.read_package(&mut self.work.file_data.0, slot);
-                } else {
-                    self.store.read_header(&mut self.work.header.0, slot);
-                }
-            }
-            self.more |= more;
+        let (n, more) = self.store.volume.list_named(folder, b"SLT", &mut self.work.named)?;
+        for i in 0..n {
+            let named = self.work.named[i];
+            self.add(&named, false);
         }
-        // Slots, then firmware files, each in the order of the names shown, ignoring ASCII case, rather than the
-        // files' with .slt after them.
-        let before = |a: &Slot, b: &Slot| (!a.package && b.package) || (a.package == b.package && name_before(a.name(), b.name()));
+        self.more = more;
+        // Slots in the order of the names shown, ignoring ASCII case, rather than the files' with .slt after them.
+        let before = |a: &Slot, b: &Slot| name_before(a.name(), b.name());
         for i in 1..self.count {
             let mut j = i;
             while j > 0 && before(&self.list[j], &self.list[j - 1]) {
@@ -599,7 +607,109 @@ impl Slots {
                 j -= 1;
             }
         }
+        // Then the window on the firmware files (NAME.fwsc, whose short names end in FWS), in the card's order, so
+        // the window's ends say where it moves from.
+        let bound = match &self.anchor {
+            Anchor::First => Bound::First,
+            Anchor::Last => Bound::Last,
+            Anchor::From(n) => Bound::From(n),
+            Anchor::UpTo(n) => Bound::UpTo(n),
+        };
+        let page = self.store.volume.list_named_page(folder, b"FWS", bound, &mut self.work.files)?;
+        self.files_total = page.total;
+        self.files_first = page.before;
+        for i in 0..page.count {
+            let named = self.work.files[i];
+            self.add(&named, true);
+        }
         Ok(())
+    }
+
+    /// A slot or firmware file at the end of the list, with what its header says.
+    fn add(&mut self, named: &Named, package: bool) {
+        let slot = &mut self.list[self.count];
+        self.count += 1;
+        *slot = Slot::EMPTY;
+        slot.file = named.file;
+        slot.id = named.file.name;
+        show_name(&mut slot.name, named.name());
+        feed();
+        if package {
+            slot.package = true;
+            self.store.read_package(&mut self.work.file_data.0, slot);
+        } else {
+            self.store.read_header(&mut self.work.header.0, slot);
+        }
+    }
+
+    /// The firmware files in the window: how many, and the first's index in the list.
+    fn window(&self) -> (usize, usize) {
+        let slots = self.slot_count();
+        (self.count - slots, slots)
+    }
+
+    /// Whether the window holds the firmware files from `first` to `last`, places among them all (past the end is
+    /// left out).
+    pub fn holds_files(&self, first: usize, last: usize) -> bool {
+        let last = last.min(self.files_total.saturating_sub(1));
+        let (n, _) = self.window();
+        first > last || (first >= self.files_first && last < self.files_first + n)
+    }
+
+    /// A slot's or firmware file's index in the list, by its id.
+    pub fn index_of(&self, id: &[u8; 8]) -> Option<usize> {
+        self.slot_with(id)
+    }
+
+    /// Moves the window on the firmware files so it holds those from `first` to `last` (places among them all, as
+    /// many as fit), unless it does already.
+    pub fn show_files(&mut self, first: usize, last: usize) -> Result<(), Error> {
+        if self.holds_files(first, last) {
+            return Ok(());
+        }
+        let last = last.min(self.files_total.saturating_sub(1));
+        let (n, _) = self.window();
+        let (from, to) = (self.files_first, self.files_first + n);
+        self.anchor = if first == 0 {
+            Anchor::First
+        } else if last + 1 == self.files_total {
+            Anchor::Last
+        } else if (from..to).contains(&first) {
+            Anchor::From(self.work.files[first - from])
+        } else if (from..to).contains(&last) {
+            Anchor::UpTo(self.work.files[last - from])
+        } else {
+            // Far from the window (it doesn't happen a step at a time): from the start, a window at a time.
+            self.anchor = Anchor::First;
+            self.refresh()?;
+            while self.files_first + self.window().0 <= first && self.window().0 > 1 {
+                let (n, _) = self.window();
+                self.anchor = Anchor::From(self.work.files[n - 1]);
+                self.refresh()?;
+            }
+            return self.show_files(first, last);
+        };
+        self.refresh()
+    }
+
+    /// A firmware file found by its id, the window moved to it: its index in the list.
+    fn find_file(&mut self, id: &[u8; 8]) -> Result<Option<usize>, Error> {
+        if let Some(i) = self.slot_with(id) {
+            return Ok(Some(i));
+        }
+        self.anchor = Anchor::First;
+        self.refresh()?;
+        loop {
+            if let Some(i) = self.slot_with(id) {
+                return Ok(Some(i));
+            }
+            let (n, _) = self.window();
+            if n < 2 || self.files_first + n >= self.files_total {
+                return Ok(None);
+            }
+            self.anchor = Anchor::From(self.work.files[n - 1]);
+            self.refresh()?;
+        }
     }
 
     // ---- reading a slot as if it were flash ----
@@ -732,8 +842,15 @@ impl Slots {
         }
         self.folder = c;
         self.has_folder = true;
+        self.anchor = Anchor::First;
         self.read_state()?;
-        self.refresh()
+        self.refresh()?;
+        // A stopped install's firmware file, wherever it is among them.
+        if self.pending[0] != 0 {
+            let pending = self.pending;
+            self.find_file(&pending)?;
+        }
+        Ok(())
     }
 
     fn make_folders(&mut self) -> Result<(), Error> {
@@ -951,7 +1068,7 @@ impl Slots {
 
     /// Saves what's on the unit as a new slot with this name (made unique if a slot has it already).
     pub fn save_new(&mut self, flash: &impl Flash, hooks: &mut impl Hooks, wanted: &[u8]) -> Result<(), Error> {
-        if self.count >= MOST_SLOTS {
+        if self.slot_count() >= MOST_SLOTS {
             return Err("TOO MANY SLOTS");
         }
         if !name_ok(wanted) {
