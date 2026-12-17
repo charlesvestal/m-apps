@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Runs apps/slots' logic on the computer, with a card image and a flash image. See tests/slots_test.py.
 //!
-//! card, flash, cut after this many changes or -1, then: list | save NAME | load NAME | install NAME | delete NAME
+//! card, flash, cut after this many changes or -1, then: list | save NAME | load NAME | install NAME | delete NAME |
+//! files (the firmware files, a step at a time down the list and back up, as the screen scrolls)
 // The screens' half of the app isn't here, so some of slotfile goes unused.
 #[allow(dead_code)]
 #[path = "../apps/slots/slotfile.rs"]
@@ -140,9 +141,19 @@ impl Hooks for Check {
     }
 }
 
-/// A slot, or with package, a firmware file, by name (a slot can have its firmware file's name).
-fn named_as(s: &Slots, name: &str, package: bool) -> usize {
-    match s.list[..s.count].iter().position(|slot| slot.name() == name.as_bytes() && slot.package == package) {
+/// A slot, or with package, a firmware file, by name (a slot can have its firmware file's name), the window on the
+/// firmware files moved to it.
+fn named_as(s: &mut Slots, name: &str, package: bool) -> usize {
+    let find = |s: &Slots| s.list[..s.count].iter().position(|slot| slot.name() == name.as_bytes() && slot.package == package);
+    let mut found = find(s);
+    for at in 0..s.files_total {
+        if found.is_some() || !package {
+            break;
+        }
+        s.show_files(at, at).unwrap();
+        found = find(s);
+    }
+    match found {
         Some(i) => i,
         None => {
             println!("no slot {name}");
@@ -151,7 +162,7 @@ fn named_as(s: &Slots, name: &str, package: bool) -> usize {
     }
 }
 
-fn named(s: &Slots, name: &str) -> usize {
+fn named(s: &mut Slots, name: &str) -> usize {
     named_as(s, name, false)
 }
 
@@ -187,21 +198,36 @@ fn main() {
         error = match what {
             "save" => s.save_new(&TestFlash, &mut Check, args[5].as_bytes()).err(),
             "load" => {
-                let i = named(&s, &args[5]);
+                let i = named(&mut s, &args[5]);
                 s.load(&TestFlash, &mut Check, i).err()
             }
             // A firmware file's install without making its slot, as when the power goes just after it.
             "load-file" => {
-                let i = named_as(&s, &args[5], true);
+                let i = named_as(&mut s, &args[5], true);
                 s.load(&TestFlash, &mut Check, i).err()
             }
             "install" => {
-                let i = named_as(&s, &args[5], true);
+                let i = named_as(&mut s, &args[5], true);
                 s.install(&TestFlash, &mut Check, i).err()
             }
             "delete" | "delete-file" => {
-                let i = named_as(&s, &args[5], what == "delete-file");
+                let i = named_as(&mut s, &args[5], what == "delete-file");
                 s.delete(i).err()
+            }
+            "files" => {
+                // Down the list a step at a time, the rows around the selection in the window, then back up.
+                let name_at = |s: &mut Slots, at: usize| {
+                    s.show_files(at.saturating_sub(1), at + 1).unwrap();
+                    assert!(s.files_first <= at.saturating_sub(1));
+                    let i = s.slot_count() + at - s.files_first;
+                    assert!(i < s.count && s.list[i].package);
+                    String::from_utf8_lossy(s.list[i].name()).into_owned()
+                };
+                let total = s.files_total;
+                let down: Vec<String> = (0..total).map(|at| name_at(&mut s, at)).collect();
+                let up: Vec<String> = (0..total).rev().map(|at| name_at(&mut s, at)).collect();
+                println!("files {total}\t{}\t{}", down.join("|"), up.join("|"));
+                save_and_exit(0)
             }
             _ => None,
         };

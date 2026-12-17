@@ -52,6 +52,7 @@ fn add_package(s: &mut Slots, name: &str, identity: &str) {
     let slot = &mut s.list[s.count - 1];
     slot.package = true;
     slot.identity[..identity.len()].copy_from_slice(identity.as_bytes());
+    s.files_total += 1;
 }
 
 fn main() {
@@ -99,6 +100,18 @@ fn main() {
         screens::screen_work(c, b"Installing the firmware", b"A clean install: the rest is erased", true);
         screens::screen_work_progress(c, 40, 100);
         save(c, dir, &format!("{board}-11-install"));
+    }
+    // Deep in a long list of firmware files: the window holds the rows shown, and the header counts them all.
+    let mut s = Box::new(Slots::new());
+    add(&mut s, "Felucca 1.8.2 beta", 812 * 1024 + 512, true);
+    for name in ["LOOM-8 0.35", "LOOM-8 0.36", "LOOM-8 0.37"] {
+        add_package(&mut s, name, "FM-1_10035");
+    }
+    s.files_total = 123;
+    s.files_first = 60;
+    for board in 1..=2 {
+        screens::screen_list(c, &s, View::Firmware, board, 61, Some(0), None, b"", 0);
+        save(c, dir, &format!("{board}-12-firmware-many"));
     }
     println!("OK");
 }
