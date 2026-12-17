@@ -19,7 +19,7 @@ use crate::wifi_ip::{TCP_AT, WifiIp};
 use crate::wifi_sta::{self, Sta, State as Station};
 use kit::hw::sync_cpu;
 use kit::log::Hex;
-use kit::platform::{flash_init, flash_uid};
+use kit::platform::{flash_init, flash_uid, p33_and, p33_or, p33_read, p33_write};
 use kit::{Global, app, log};
 
 const LISTEN_MS: u32 = 150;
@@ -39,6 +39,69 @@ type Tx = Buf<TX_BYTES>;
 struct Dma {
     rx: Buf<RX_BYTES>,
     tx: Tx,
+}
+
+// ---- the supplies ----
+// M-VAVE's firmware sets up the chip's supplies as it starts (V15's __hw_power_init, read by fm1-base: bsp/chip/
+// fm1_sys.h, the same author's, MPL-2.0); the boot loaders don't. The always-on P33 keeps them across a reset, not a
+// power cycle, so an app started from the card after one ran without them, unless a firmware had set them first: on
+// an FM-1 WiFi then heard far less (fm1-base, 2026-10-23) and Share lost many of the frames it sent (2026-12-17).
+
+/// P33: VDC14 [2:0], 1.25 V + 50 mV a level; SYSVDD [3:0], the core's and SRAM's, 0.93 V + 30 mV a level.
+const ANA_CON6: u32 = 0x06;
+const ANA_CON9: u32 = 0x09;
+/// Bit 2 the 1.3 V supply's linear regulator, bit 3 its DC-DC, bit 7 the 250 kHz RC.
+const ANA_CON0: u32 = 0x00;
+const ANA_CON1: u32 = 0x01;
+/// Bit 6: VDDOK_DIS.
+const ANA_CON2: u32 = 0x02;
+/// [3:0] VDDIOM, [5:4] VDDIOW, [7:6] VDDIO's drive.
+const ANA_CON5: u32 = 0x05;
+/// The DC-DC's bias, duty and oscillator; its V2I, current sense, comparator, zero and ramp.
+const ANA_CON7: u32 = 0x07;
+const ANA_CON8: u32 = 0x08;
+const ANA_KEEP: u32 = 0x16;
+/// The WiFi 1.2 V regulator: 0xC0 automatic.
+const WLDO12_AUTO: u32 = 0x74;
+
+/// What the supplies were before power_up (ANA_CON0, 5, 6, 9, WLDO12_AUTO), for a test to see.
+static POWER_FOUND: Global<[u8; 5]> = Global::new([0; 5]);
+
+/// A rail up to `level`, a level each 100 us (never down).
+fn raise(address: u32, mask: u8, level: u8) {
+    let mut v = p33_read(address) & mask;
+    while v < level {
+        v += 1;
+        p33_write(address, (p33_read(address) & !mask) | v);
+        fm1_time::delay_us(100);
+    }
+}
+
+/// M-VAVE's supplies, as fm1-base sets them (fm1_sys.h fm1_vdc14_raise, fm1_sysvdd_raise, fm1_power_stock): VDC14
+/// 1.60 V and then SYSVDD 1.38 V; the 1.3 V supply onto its DC-DC (the regulator on, 1 ms, the DC-DC on, 1 ms, the
+/// regulator off, 1 ms) and the DC-DC tuned; VDDIOM 4 (3.2 V); the WiFi regulator automatic. Left so after: the firmware
+/// sets the same again.
+fn power_up() {
+    POWER_FOUND.set([p33_read(ANA_CON0), p33_read(ANA_CON5), p33_read(ANA_CON6), p33_read(ANA_CON9),
+        p33_read(WLDO12_AUTO)]);
+    raise(ANA_CON6, 7, 7);
+    raise(ANA_CON9, 15, 15);
+    if p33_read(ANA_CON0) & 0x08 == 0 {
+        p33_or(ANA_CON0, 0x04);
+        fm1_time::delay_us(1000);
+        p33_or(ANA_CON0, 0x08);
+        fm1_time::delay_us(1000);
+        p33_and(ANA_CON0, !0x04);
+        fm1_time::delay_us(1000);
+    }
+    p33_write(ANA_CON1, 0x20);
+    p33_write(ANA_CON7, 0xA5);
+    p33_write(ANA_CON8, 0x96);
+    p33_write(ANA_CON5, (p33_read(ANA_CON5) & 0xC0) | 4);
+    p33_or(ANA_CON0, 0x80);
+    p33_and(ANA_KEEP, 0xC0);
+    p33_or(ANA_CON2, 0x40);
+    p33_write(WLDO12_AUTO, 0xC0);
 }
 
 // Safety: a NOLOAD section of the slot's linker script, for buffers alone: nothing there is code or the kit's.
@@ -313,6 +376,7 @@ impl Radio {
         }
         fm1_time::init();
         s.t_last = ticks();
+        power_up();
         // A locally administered address of the unit's own, from its flash's unique ID.
         let mut uid = [0u8; 8];
         if flash_init(1, 1) {
@@ -643,6 +707,12 @@ impl Radio {
 
     pub fn now_ms(&mut self) -> u32 {
         self.s.now_ms()
+    }
+
+    /// What the supplies were before the radio's start set them (ANA_CON0, 5, 6, 9, WLDO12_AUTO).
+    #[allow(dead_code)]
+    pub fn power_found(&self) -> [u8; 5] {
+        POWER_FOUND.read()
     }
 
     /// Once joined, for a server: TCP segments to our address let through, and mDNS.
