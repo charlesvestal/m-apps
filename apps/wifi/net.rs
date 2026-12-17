@@ -144,6 +144,9 @@ fn dcdc_on() {
     }
 }
 
+/// The rate unicast data goes out at, with the MAC's ACK (a TXWI word 0, wifi::txwi): 1 Mb/s until a server asks for
+/// more (Radio::data_rate). The rest, as management frames, WPA2's keys and group frames, stays at 1 Mb/s.
+static DATA_RATE: Global<u32> = Global::new(wifi::RATE_CCK1);
 // Safety: a NOLOAD section of the slot's linker script, for buffers alone: nothing there is code or the kit's.
 #[unsafe(link_section = ".dma")]
 static DMA: Global<Dma> = Global::new(Dma { rx: Buf::new(), tx: Buf::new() });
@@ -257,13 +260,24 @@ fn frame_out(tx: &mut Tx) -> &mut [u8] {
     &mut tx.0[wifi::TX_HDR..]
 }
 
-/// The frame at frame_out(), len bytes, out at 1 Mb/s; ack: the MAC waits for the receiver's ACK, and retries.
+/// Whether a frame (802.11, from its header) is unicast data that isn't one of WPA2's key messages.
+fn plain_data(f: &[u8]) -> bool {
+    if f.len() < 32 || f[0] & 0x0C != 0x08 || f[4] & 1 != 0 {
+        return false;
+    }
+    let h = if f[0] & 0x80 != 0 { 26 } else { 24 };
+    !(f.get(h + 6) == Some(&0x88) && f.get(h + 7) == Some(&0x8E))
+}
+
+/// The frame at frame_out(), len bytes, out; ack: the MAC waits for the receiver's ACK, and retries, each retry a rate
+/// lower (the fallback tables, Radio::data_rate). At 1 Mb/s, or unicast data with an ACK at DATA_RATE.
 #[cfg_attr(target_arch = "pi32v2", optimize(speed))]
 fn transmit(count: &mut Count, tx: &mut Tx, len: u32, ack: u32) {
     if len == 0 {
         return;
     }
-    wifi::tx_prepare_rate(tx, len, 1, ack, wifi::RATE_CCK1);
+    let fast = ack != 0 && plain_data(&frame_out(tx)[..len as usize]);
+    wifi::tx_prepare_rate(tx, len, 1, ack, if fast { DATA_RATE.read() } else { wifi::RATE_CCK1 });
     if wifi::tx(tx) == 0 {
         count.sent += 1;
     } else {
@@ -749,6 +763,17 @@ impl Radio {
         self.s.now_ms()
     }
 
+    /// Unicast data at this rate from now on (a TXWI word 0: wifi::txwi), with the MAC's retries stepping down a rate
+    /// each, to 1 Mb/s for CCK, by JieLi's fallback tables (Ralink's LG_FBK_CFG0 and 1: OFDM rate i to the one below,
+    /// 6 Mb/s staying; CCK 11 to 5.5 to 2 to 1).
+    pub fn data_rate(&mut self, w0: u32) {
+        wifi::mac_wr(0x135C, 0xEDCB_A988);
+        wifi::mac_wr(0x1360, (wifi::mac_rd(0x1360) & !0xFFFF) | 0x2100);
+        DATA_RATE.set(w0);
+    }
+
+    /// The radio's start-up, as numbers, for a test build to record: the ops run, BBP and RF-SPI poll timeouts, the VCO scan (found, band,
+    /// comparator word), the calibration's results (scan, trim, mid bank, bank 121, RC codes, TX LO I and Q).
     /// What the supplies were before the radio's start set them (ANA_CON0, 5, 6, 9, WLDO12_AUTO).
     #[allow(dead_code)]
     pub fn power_found(&self) -> [u8; 5] {
