@@ -780,6 +780,15 @@ impl Radio {
         POWER_FOUND.read()
     }
 
+    #[allow(dead_code)]
+    pub fn figures(&self) -> [u32; 14] {
+        let (st, c) = (&self.s.rf.stat, &self.s.rf.rfc);
+        [st.ops, st.bbp_timeouts, st.spi_timeouts, u32::from(st.scan_found), u32::from(st.scan_band), st.scan_result,
+            self.s.rf.scan_rc as u32, self.s.rf.trim_rc as u32, u32::from(c.mid), u32::from(c.bank121),
+            u32::from(c.flt[0]) << 16 | u32::from(c.flt[1]) << 8 | u32::from(c.flt[2]), u32::from(c.txlo_i),
+            u32::from(c.txlo_q), self.s.rf.cal_on as u32]
+    }
+
     /// Once joined, for a server: TCP segments to our address let through, and mDNS.
     pub fn take_tcp(&mut self) {
         self.s.ip.tcp = true;

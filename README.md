@@ -309,7 +309,11 @@ Card Share: the unit's SD card as a network drive, over WiFi. It joins the netwo
 - **The clock:** started from the card at 360 MHz, it drops to 320 MHz for the radio, as `wifi` does, and goes back before returning.
 - **Anyone on the network can read and write the card** while it runs: there's no password.
 
-On an FM-1 from the card's launcher, with the card at 8 MHz, macOS wrote at about 230 KB/s and read at about 60 KB/s (the radio sends at 1 Mb/s). Finder's copy, rename, delete and new folder work, as do LOOM-8's samples page through Chrome and `smbclient` on Linux. It hasn't run on an SMK-37, or with Windows (which, since Windows 10, refuses guest access to a share unless a policy allows it).
+- **Speed:** the card's sectors go in runs, as one command each, with each sector's CRC worked out while the last one goes out; a growing file's FAT is written when it's synced, not at every cluster; TCP's rings are copied a word at a time; and the screen is drawn every 200 ms while data moves. Data goes out at 24 Mb/s (OFDM), stepping down to 11 and then 2 Mb/s (CCK) after two losses in a second, and back up after 10 s without one. Joining and the rest stay at 1 Mb/s. On an FM-1 from `run-ram`, at -68 to -75 dBm, macOS wrote 4 MB at 590 to 790 KB/s and read it back at 450 to 630 KB/s (it was 210 and 75). From the card's launcher, at 320 MHz, it wrote at 740 to 790 KB/s and read at about 700 KB/s.
+
+`make SHARE_TEST=leave` builds a Share that leaves when a computer makes a file named `LEAVE` at the share's top, so a test can end it with no one at the keys, and that adds a line of figures to `SHARELOG.TXT` on the card after each join and on leaving (`note()` in `apps/share/main.rs` says which). It's for testing only: anyone on the network could end it.
+
+Finder's copy, rename, delete and new folder work, as do LOOM-8's samples page through Chrome and `smbclient` on Linux. It hasn't run on an SMK-37, or with Windows (which, since Windows 10, refuses guest access to a share unless a policy allows it).
 
 `tests/share_tcp_test.py` sends data through the TCP and back over a network that loses and reorders segments, `share_smb_test.py` runs SMB sessions as macOS has them on files in memory, `share_mdns_test.py` asks the questions macOS asks, `share_look_test.py` draws the screens, in strips and whole, and `share_card_test.py` runs the card's side on images made by `mkfs.fat`, which `fsck.fat` checks after.
 

@@ -89,6 +89,11 @@ impl Fs for CardFs {
     }
 
     fn create(&mut self, path: &str, dir: bool) -> Result<(), Status> {
+        #[cfg(share_leave)]
+        if path.eq_ignore_ascii_case("LEAVE") {
+            crate::LEAVE_ASKED.set(true);
+            return Err(ACCESS_DENIED);
+        }
         self.0.create(path, dir).map_err(status)
     }
 
