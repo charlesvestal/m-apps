@@ -26,6 +26,7 @@ mod font_data;
 pub mod keys;
 pub mod load;
 pub mod log;
+pub mod mem;
 pub mod pixel;
 mod pixel_font;
 pub mod reg;

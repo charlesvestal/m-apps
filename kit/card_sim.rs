@@ -115,6 +115,16 @@ pub unsafe fn write_stream_begin(data: &[u8; 512]) -> Writing<'_> {
     Writing(data)
 }
 
+pub fn sector_crc(_data: &[u8; 512]) -> u16 {
+    0
+}
+
+/// # Safety
+/// As the unit's: finished or dropped, never leaked.
+pub unsafe fn write_stream_begin_with(data: &[u8; 512], _crc: u16) -> Writing<'_> {
+    Writing(data)
+}
+
 impl Writing<'_> {
     pub fn finish(self) -> bool {
         let at = sim().write_at;

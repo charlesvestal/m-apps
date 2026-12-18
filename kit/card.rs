@@ -117,6 +117,7 @@ fn crc7(p: &[u8]) -> u8 {
     c & 0x7f
 }
 
+#[cfg_attr(target_arch = "pi32v2", optimize(speed))]
 fn crc16(p: &[u8]) -> u16 {
     let table = &card().crc_table;
     p.iter().fold(0u16, |c, &b| (c << 8) ^ table[usize::from((c >> 8) as u8 ^ b)])
@@ -676,7 +677,22 @@ pub struct Writing<'a> {
 /// The Writing is finished or dropped, never leaked (`mem::forget`): that would end the buffer's borrow with the DMA
 /// still reading it.
 pub unsafe fn write_stream_begin(data: &[u8; 512]) -> Writing<'_> {
-    card().write_crc = crc16(data);
+    // Safety: as the caller's.
+    unsafe { write_stream_begin_with(data, sector_crc(data)) }
+}
+
+/// A sector's CRC, as the card checks it: worked out ahead, while the last sector's DMA runs, for
+/// [`write_stream_begin_with`].
+pub fn sector_crc(data: &[u8; 512]) -> u16 {
+    crc16(data)
+}
+
+/// [`write_stream_begin`] with the sector's CRC already worked out by [`sector_crc`].
+///
+/// # Safety
+/// As [`write_stream_begin`]'s.
+pub unsafe fn write_stream_begin_with(data: &[u8; 512], crc: u16) -> Writing<'_> {
+    card().write_crc = crc;
     x(0xfc);
     SPI1.set(bit(14));
     SPI1_ADR.write(dma_address(data.as_ptr().cast_mut()));

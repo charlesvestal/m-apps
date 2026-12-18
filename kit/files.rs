@@ -785,7 +785,8 @@ impl Files {
         if have > last {
             return Ok(());
         }
-        let first = self.volume.reserve((last - have) * cluster_bytes + 1)?;
+        // The FAT is written by sync(), before the entry that says how long the file is.
+        let first = self.volume.reserve_cached((last - have) * cluster_bytes + 1)?;
         self.open.changed = true;
         if have == 0 {
             self.open.start = first;
@@ -854,12 +855,12 @@ impl Files {
         while !to.is_empty() {
             let sector = self.sector_at(offset)?;
             let in_sector = offset as usize % SECTOR;
-            let part = (SECTOR - in_sector).min(to.len());
+            let run = self.volume.run(offset, to);
+            let part = if run > 0 { run * SECTOR } else { (SECTOR - in_sector).min(to.len()) };
             let (now, rest) = to.split_at_mut(part);
-            let aligned = now.as_ptr() as usize & 3 == 0;
-            if let Some(whole) = now.first_chunk_mut::<SECTOR>().filter(|_| aligned) {
+            if run > 0 {
                 // The card's DMA goes straight to the target.
-                if !card::read(sector, whole) {
+                if !self.volume.read_run(sector, now) {
                     return Err(READ_ERROR.into());
                 }
             } else {
@@ -889,14 +890,14 @@ impl Files {
         while !from.is_empty() {
             let sector = self.sector_at(offset)?;
             let in_sector = offset as usize % SECTOR;
-            let part = (SECTOR - in_sector).min(from.len());
+            let run = self.volume.run(offset, from);
+            let part = if run > 0 { run * SECTOR } else { (SECTOR - in_sector).min(from.len()) };
             let (now, rest) = from.split_at(part);
-            let aligned = now.as_ptr() as usize & 3 == 0;
-            if let Some(whole) = now.first_chunk::<SECTOR>().filter(|_| aligned) {
-                if self.held == sector {
+            if run > 0 {
+                if self.held >= sector && self.held - sector < run as u32 {
                     self.held = 0;
                 }
-                if !card::write(sector, whole) {
+                if !self.volume.write_run(sector, now) {
                     return Err(WRITE_ERROR.into());
                 }
             } else {

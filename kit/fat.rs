@@ -153,6 +153,8 @@ pub struct Volume {
     info_sector: u32,
     first_free: u32,
     per_cluster: u32,
+    /// The card's sectors, for keeping streams away from its end.
+    card_sectors: u32,
     fat_copies: u32,
     fat_dirty: bool,
     cursor_start: u32,
@@ -416,6 +418,7 @@ impl Volume {
             info_sector: 0,
             first_free: 0,
             per_cluster: 0,
+            card_sectors: 0,
             fat_copies: 0,
             fat_dirty: false,
             cursor_start: 0,
@@ -462,6 +465,7 @@ impl Volume {
             return Err(NOT_FAT32);
         }
         self.per_cluster = per_cluster;
+        self.card_sectors = sectors;
         self.fat_at = base + reserved;
         self.data_at = self.fat_at + fats * fat_size;
         self.clusters = clusters;
@@ -733,12 +737,12 @@ impl Volume {
         while !to.is_empty() {
             let sector = self.cluster_sector(c) + offset / SECTOR as u32;
             let in_sector = (offset % SECTOR as u32) as usize;
-            let part = (SECTOR - in_sector).min(to.len());
+            let run = self.run(offset, to);
+            let part = if run > 0 { run * SECTOR } else { (SECTOR - in_sector).min(to.len()) };
             let (now, rest) = to.split_at_mut(part);
-            let aligned = now.as_ptr() as usize & 3 == 0;
-            if let Some(whole) = now.first_chunk_mut::<SECTOR>().filter(|_| aligned) {
+            if run > 0 {
                 // The card's DMA goes straight to the target.
-                if !card::read(sector, whole) {
+                if !self.read_run(sector, now) {
                     return false;
                 }
             } else {
@@ -761,9 +765,77 @@ impl Volume {
         true
     }
 
+    /// How many whole sectors from `offset` in a cluster (a byte offset in it, or in the file) `data` can go to or come
+    /// from as one run on the card: in the same cluster, and 0 unless `data` starts on a sector and is aligned for the
+    /// DMA.
+    fn run(&self, offset: u32, data: &[u8]) -> usize {
+        let at = offset % self.cluster_bytes();
+        if at % SECTOR as u32 != 0 || data.as_ptr() as usize & 3 != 0 {
+            return 0;
+        }
+        (data.len() / SECTOR).min((self.per_cluster - at / SECTOR as u32) as usize)
+    }
+
+    /// Whether sectors from `sector` on, `n` of them, go as one stream (CMD18 or CMD25), which is much faster than a
+    /// command each. Not near the card's end: reading ahead up to it upsets some cards (card.rs).
+    fn streams(&self, sector: u32, n: usize) -> bool {
+        const NEAR_THE_END: u32 = 256;
+        n > 1 && self.card_sectors.saturating_sub(sector.saturating_add(n as u32)) >= NEAR_THE_END
+    }
+
+    /// Reads sectors in a row into `to`, a whole number of them, aligned for the DMA: as one stream if it can, and what
+    /// that doesn't get one at a time.
+    fn read_run(&self, sector: u32, to: &mut [u8]) -> bool {
+        let n = to.len() / SECTOR;
+        let mut done = 0;
+        if self.streams(sector, n) && card::stream_start(sector) {
+            for d in to.as_chunks_mut::<SECTOR>().0.iter_mut() {
+                if !card::stream_read(d) {
+                    break;
+                }
+                done += 1;
+            }
+            card::stream_stop();
+        }
+        to.as_chunks_mut::<SECTOR>().0.iter_mut().zip(sector..).skip(done).all(|(d, s)| card::read(s, d))
+    }
+
+    /// Writes sectors in a row from `from`, a whole number of them, aligned for the DMA: as one stream if it can, and
+    /// all of them again one at a time if that fails, as only the stream's stop confirms its sectors.
+    fn write_run(&self, sector: u32, from: &[u8]) -> bool {
+        if self.streams(sector, from.len() / SECTOR) && card::write_stream_start(sector) {
+            // Each sector's CRC is worked out while the last one's DMA runs. Safety: each sector's Writing is finished
+            // before the next starts.
+            let sectors = from.as_chunks::<SECTOR>().0;
+            let mut crc = card::sector_crc(&sectors[0]);
+            let sent = sectors.iter().enumerate().all(|(i, d)| {
+                let writing = unsafe { card::write_stream_begin_with(d, crc) };
+                if let Some(next) = sectors.get(i + 1) {
+                    crc = card::sector_crc(next);
+                }
+                writing.finish()
+            });
+            if card::write_stream_stop() && sent {
+                return true;
+            }
+        }
+        from.as_chunks::<SECTOR>().0.iter().zip(sector..).all(|(d, s)| card::write(s, d))
+    }
+
     /// A chain of enough clusters for `size` bytes, none of them written yet, and its first cluster (0 for an empty
     /// file). If there isn't room, nothing changes.
     pub fn reserve(&mut self, size: u32) -> Result<u32> {
+        let first = self.reserve_cached(size)?;
+        if !self.flush_fat() {
+            return Err(WRITE_ERROR);
+        }
+        Ok(first)
+    }
+
+    /// As reserve(), with the FAT's change left in its cache, for a caller that writes the FAT itself before anything
+    /// on the card names the chain (Files: sync() does it before the file's entry). Growing a file a cluster at a time,
+    /// this saves writing the FAT, in every copy, for each cluster.
+    fn reserve_cached(&mut self, size: u32) -> Result<u32> {
         let need = size.div_ceil(self.cluster_bytes());
         // An empty file has no chain.
         if need == 0 {
@@ -814,9 +886,6 @@ impl Volume {
         }
         self.first_free = c;
         self.freed -= need as i32;
-        if !self.flush_fat() {
-            return Err(WRITE_ERROR);
-        }
         Ok(first)
     }
 
@@ -834,12 +903,20 @@ impl Volume {
             }
         }
         offset %= cluster_bytes;
-        while let Some((sector, rest)) = from.split_first_chunk::<SECTOR>() {
-            if !card::write(self.cluster_sector(c) + offset / SECTOR as u32, sector) {
+        while !from.is_empty() {
+            let sector = self.cluster_sector(c) + offset / SECTOR as u32;
+            let run = self.run(offset, from).max(1);
+            let (now, rest) = from.split_at(run * SECTOR);
+            let ok = if now.as_ptr() as usize & 3 == 0 {
+                self.write_run(sector, now)
+            } else {
+                now.as_chunks::<SECTOR>().0.iter().zip(sector..).all(|(d, s)| card::write(s, d))
+            };
+            if !ok {
                 return false;
             }
             from = rest;
-            offset += SECTOR as u32;
+            offset += (run * SECTOR) as u32;
             if offset == cluster_bytes && !from.is_empty() {
                 crate::app::feed();
                 offset = 0;
