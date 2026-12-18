@@ -29,6 +29,7 @@ pub mod log;
 pub mod mem;
 pub mod pixel;
 mod pixel_font;
+pub mod pot;
 pub mod reg;
 pub mod textentry;
 
