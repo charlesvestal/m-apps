@@ -30,6 +30,9 @@ const CHUNK: usize = 4096;
 const INPUT: usize = 16 * 1024;
 /// Samples are 16-bit; the DAC takes 24.
 const SAMPLE_SHIFT: u32 = 7;
+/// The frames a change of volume takes: a power of two, within a half.
+const GLIDE: usize = 1024;
+const _: () = assert!(GLIDE.is_power_of_two() && GLIDE <= HALF_FRAMES);
 const TIMER_CON: Reg = Reg::at::<0x10800>();
 const TIMER_COUNT: Reg = Reg::at::<0x10804>();
 const TIMER_PERIOD: Reg = Reg::at::<0x10808>();
@@ -152,12 +155,14 @@ impl Sound {
             self.short_halves += 1;
         }
         // The knob squared, as ears hear loudness, and off at the bottom. It moves from the last half's volume to
-        // this one's across the half, so turning it doesn't click.
+        // this one's across the half, so turning it doesn't click. Both are worked out without dividing: the compiler
+        // makes a division by a constant a 64-bit multiply, and inline among the ring's 16-bit loads one of those can
+        // corrupt registers on this CPU (felucca-bsp's docs/CPU.md).
         let from = self.gain.unwrap_or(4096);
         let to = match (self.gain, pot::value()) {
             (Some(_), Some(v)) => {
                 let v = (i32::from(v) - 8).max(0);
-                (v * v / 250).min(4096)
+                ((v * v * 262) >> 16).min(4096)
             }
             _ => from,
         };
@@ -168,8 +173,8 @@ impl Sound {
         let (sound, silence) = half.split_at_mut(2 * n);
         for (i, frame) in sound.chunks_exact_mut(2).enumerate() {
             let [left, right] = self.ring[(self.tail % RING) as usize];
-            // Dividing only while it moves, as decoding needs the time. 4096 is exactly << SAMPLE_SHIFT.
-            let g = if from == to { from } else { from + (to - from) * i as i32 / HALF_FRAMES as i32 };
+            // There in 1024 of the half's frames, then steady. 4096 is exactly << SAMPLE_SHIFT.
+            let g = if from == to { from } else { from + (((to - from) * i.min(GLIDE) as i32) >> GLIDE.ilog2()) };
             frame[0] = (i32::from(left) * g) >> (12 - SAMPLE_SHIFT);
             frame[1] = (i32::from(right) * g) >> (12 - SAMPLE_SHIFT);
             self.tail = self.tail.wrapping_add(1);
