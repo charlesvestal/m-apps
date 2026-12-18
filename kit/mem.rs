@@ -6,11 +6,12 @@
 /// words made of two the source has, shifted; bytes at the ends.
 #[cfg_attr(target_arch = "pi32v2", optimize(speed))]
 pub fn copy(to: &mut [u8], from: &[u8]) {
+    const { assert!(cfg!(target_endian = "little")) };
+    debug_assert_eq!(to.len(), from.len());
     let n = to.len().min(from.len());
     let (mut d, mut s) = (to.as_mut_ptr(), from.as_ptr());
     let mut left = n;
-    // Safety: every access below is within the first n bytes of both, or (the shifted loads) within an aligned word
-    // that holds one of the source's bytes, which is memory the source is in.
+    // Safety: every access below is within the first n bytes of both.
     unsafe {
         // Bytes until the destination is word-aligned.
         while left > 0 && d as usize & 3 != 0 {
@@ -33,12 +34,16 @@ pub fn copy(to: &mut [u8], from: &[u8]) {
             }
         } else if left >= 8 {
             // Little-endian: a word of the destination is the high bytes of one aligned source word and the low
-            // bytes of the next. The last word loaded is the one holding s + 3, which is a source byte.
+            // bytes of the next. Only whole words inside `from` are loaded: the first one's source bytes are put
+            // together a byte at a time, and the bytes after the last whole word go a byte at a time below.
             let (lo, hi) = (8 * k as u32, 32 - 8 * k as u32);
-            let mut a = s.sub(k).cast::<u32>();
-            let mut w = a.read_volatile();
-            while left >= 4 {
-                let next = a.add(1).read_volatile();
+            let mut w = 0u32;
+            for i in 0..4 - k {
+                w |= u32::from(*s.add(i)) << (8 * (k + i));
+            }
+            let mut a = s.add(4 - k).cast::<u32>();
+            while left >= 8 - k {
+                let next = a.read_volatile();
                 d.cast::<u32>().write_volatile(w >> lo | next << hi);
                 (w, a, d, s, left) = (next, a.add(1), d.add(4), s.add(4), left - 4);
             }
