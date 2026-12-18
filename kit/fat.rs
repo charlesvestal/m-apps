@@ -219,12 +219,19 @@ impl Visitor for ListFolders<'_> {
     }
 }
 
-/// Files with this extension, with names as a computer shows them.
-struct ListNamed<'a, 'b>(&'a [u8; 3], List<'b, Named>);
+/// Files with this extension, with names as a computer shows them, within a page's bound.
+struct ListNamed<'a, 'b, 'c> {
+    extension: &'a [u8; 3],
+    list: List<'b, Named>,
+    bound: Bound<'c>,
+    /// Files with the extension, and those of them outside the bound.
+    total: usize,
+    outside: usize,
+}
 
-impl Visitor for ListNamed<'_, '_> {
+impl Visitor for ListNamed<'_, '_, '_> {
     fn visit(&mut self, e: &[u8; ENTRY], long: &Long<'_>) -> Option<Found> {
-        if e[11] & ATTR_FOLDER == 0 && e[8..11] == self.0[..] {
+        if e[11] & ATTR_FOLDER == 0 && e[8..11] == self.extension[..] {
             let mut name = [0u8; NAME_BYTES];
             if long.whole && long.sum == short_sum(e) {
                 long_name_utf8(long.units, &mut name);
@@ -232,8 +239,26 @@ impl Visitor for ListNamed<'_, '_> {
                 short_name(&mut name, e);
             }
             let new = until_zero(&name);
-            if let Some(at) = self.1.place(|n| cmp_upper(n.name(), new).is_lt()) {
-                let n = &mut self.1.entries[at];
+            let short: &[u8; 8] = e[..8].try_into().unwrap_or(&[0; 8]);
+            self.total += 1;
+            let inside = match self.bound {
+                Bound::First | Bound::Last => true,
+                Bound::From(b) => named_cmp(new, short, b).is_ge(),
+                Bound::UpTo(b) => named_cmp(new, short, b).is_le(),
+            };
+            if !inside {
+                self.outside += 1;
+                return None;
+            }
+            // Forwards the list keeps the first by name; backwards the last, from the end, turned round after.
+            let backwards = matches!(self.bound, Bound::Last | Bound::UpTo(_));
+            let place = if backwards {
+                self.list.place(|n| named_cmp(new, short, n).is_lt())
+            } else {
+                self.list.place(|n| named_cmp(new, short, n).is_gt())
+            };
+            if let Some(at) = place {
+                let n = &mut self.list.entries[at];
                 n.file.name.copy_from_slice(&e[..8]);
                 n.file.start = entry_start(e);
                 n.file.size = le32(e, 28);
@@ -242,6 +267,32 @@ impl Visitor for ListNamed<'_, '_> {
         }
         None
     }
+}
+
+/// The order of named files: by name, ignoring ASCII case, then by short name, which no two files share.
+fn named_cmp(name: &[u8], short: &[u8; 8], other: &Named) -> core::cmp::Ordering {
+    cmp_upper(name, other.name()).then_with(|| short[..].cmp(&other.file.name[..]))
+}
+
+/// Where a page of [`Volume::list_named_page`] starts or ends.
+#[derive(Clone, Copy)]
+pub enum Bound<'a> {
+    /// The first files.
+    First,
+    /// The last files.
+    Last,
+    /// This file, or where it would be, and the files after it.
+    From(&'a Named),
+    /// This file, or where it would be, and the files before it.
+    UpTo(&'a Named),
+}
+
+/// What a page holds: how many it listed, how many files come before the first, and how many there are in all.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Page {
+    pub count: usize,
+    pub before: usize,
+    pub total: usize,
 }
 
 /// A list a walk fills: the first `entries.len()` in name order, and whether there were more.
@@ -633,9 +684,24 @@ impl Volume {
     /// at NAME_BYTES-1 bytes between characters, and otherwise its short one, as NAME.EXT. They come in name order,
     /// ignoring ASCII case. What to do with characters the screen doesn't have is the app's business.
     pub fn list_named(&mut self, cluster: u32, extension: &[u8; 3], entries: &mut [Named]) -> Result<(usize, bool)> {
-        let mut v = ListNamed(extension, List { entries, count: 0, more: false });
+        let page = self.list_named_page(cluster, extension, Bound::First, entries)?;
+        Ok((page.count, page.total > page.count))
+    }
+
+    /// A page of list_named()'s list, for a folder with more files than fit at once: as many as `entries` holds from
+    /// or up to `bound`, in name order (then by short name, so no two files tie), and where the page is in the list.
+    pub fn list_named_page(&mut self, cluster: u32, extension: &[u8; 3], bound: Bound<'_>, entries: &mut [Named])
+        -> Result<Page> {
+        let mut v = ListNamed { extension, list: List { entries, count: 0, more: false }, bound, total: 0, outside: 0 };
         self.walk_for(cluster, &mut v)?;
-        Ok((v.1.count, v.1.more))
+        let count = v.list.count;
+        let before = if matches!(bound, Bound::Last | Bound::UpTo(_)) {
+            v.list.entries[..count].reverse();
+            v.total - v.outside - count
+        } else {
+            v.outside
+        };
+        Ok(Page { count, before, total: v.total })
     }
 
     /// Reads `to.len()` bytes from `offset`, and no more. False if the card or the file's chain fails, or it's beyond

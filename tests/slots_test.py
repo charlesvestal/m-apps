@@ -398,4 +398,29 @@ with tempfile.TemporaryDirectory() as folder:
         assert facts(line)['active'].startswith('New firmware 1.0'), (cut, line)
         assert restorable(slot('Saved')) == restorable(unit), cut
     fsck(after_cut=True)
+
+    # More firmware files than the list holds at once (40): the window on them moves down the list and back, every
+    # file shows, they don't count against the slots, and a stopped install is found wherever its file is.
+    blank()
+    set_flash(firmware('A', settings=0x45))
+    subprocess.run([MMD, '-i', card, '::/MBOOT', '::/MBOOT/SLOTS', f'::/{FOLDER}'], check=True, capture_output=True, env=ENV)
+    small = package('SMK-37 Pro_016', [(0, 'flash.bin', bytes(new[:0x6000]), None)])
+    names = [f'{"file" if i % 3 else "File"} {i:03}' for i in range(95)]
+    many = folder/'many'
+    many.mkdir()
+    for n in rng.sample(names, len(names)):
+        (many/f'{n}.fwsc').write_bytes(good if n == 'File 081' else small)
+    subprocess.run([MCOPY, '-i', card, *sorted(many.iterdir()), f'::/{FOLDER}/'], check=True, capture_output=True, env=ENV)
+    total, down, up = run('files').split('\t')
+    assert total == 'files 95', total
+    assert down.split('|') == names and up.split('|') == names[::-1], (down, up)
+    line = run('save', 'Mine')
+    assert facts(line)['slots'].startswith('Mine|File 000|'), line
+    base_card, base_flash = card.read_bytes(), get_flash()
+    ops = int(run('load-file', 'File 081').split('\t')[0].split()[1])
+    card.write_bytes(base_card)
+    flash.write_bytes(base_flash)
+    run('load-file', 'File 081', cut=ops-3, expect=42)
+    line = run('list')
+    assert facts(line)['pending'] == 'File 081', line
 print('slots OK')

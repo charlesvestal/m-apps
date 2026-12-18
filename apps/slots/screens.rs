@@ -28,7 +28,8 @@ pub enum View {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Item {
     Save,
-    /// A slot or a firmware file: its index in the slots' list.
+    /// A slot or a firmware file: its index in the slots' list (for a firmware file, the window must hold it:
+    /// [`Slots::show_files`]).
     Slot(usize),
     /// The firmware files' list.
     Firmware,
@@ -38,8 +39,8 @@ pub enum Item {
 pub fn screen_items(s: &Slots, view: View) -> usize {
     let slots = s.slot_count();
     match view {
-        View::Slots => slots + 2 + usize::from(s.count > slots),
-        View::Firmware => s.count - slots + 1,
+        View::Slots => slots + 2 + usize::from(s.files_total > 0),
+        View::Firmware => s.files_total + 1,
     }
 }
 
@@ -51,7 +52,7 @@ pub fn item(s: &Slots, view: View, at: usize) -> Item {
         View::Slots if at == 0 => Item::Save,
         View::Slots if at <= slots => Item::Slot(at - 1),
         View::Slots => Item::Firmware,
-        View::Firmware => Item::Slot(slots + at),
+        View::Firmware => Item::Slot(slots + at - s.files_first),
     }
 }
 
@@ -59,9 +60,19 @@ pub fn item(s: &Slots, view: View, at: usize) -> Item {
 pub fn place(s: &Slots, view: View, index: usize) -> usize {
     match view {
         View::Slots => index + 1,
-        View::Firmware => index - s.slot_count(),
+        View::Firmware => s.files_first + index - s.slot_count(),
     }
 }
+
+/// The first row shown, with `selection` marked: the one before it, when there's one.
+pub fn top_row(s: &Slots, view: View, selection: usize) -> usize {
+    let items = screen_items(s, view);
+    let top = selection.saturating_sub(1);
+    if top + ROWS > items { items.saturating_sub(ROWS) } else { top }
+}
+
+/// The places shown, from the first row: the firmware files' window has to hold them.
+pub const SHOWN: usize = ROWS;
 
 /// What can be done with a slot, on its page.
 #[derive(Clone, Copy, PartialEq)]
@@ -201,6 +212,20 @@ fn slot_detail(slot: &Slot, here: bool, pending: bool, line: &mut Line) -> u16 {
 }
 
 
+fn put_number(out: &mut Line, n: usize) {
+    let mut digits = [0u8; 10];
+    let (mut n, mut i) = (n, digits.len());
+    loop {
+        i -= 1;
+        digits[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.push(&digits[i..]);
+}
+
 /// A small chevron: more this way.
 fn more_mark(canvas: &mut Canvas, y: i32, up: bool) {
     for i in 0..4 {
@@ -223,17 +248,10 @@ pub fn screen_list(
     note_colour: u16,
 ) {
     let items = screen_items(s, view);
-    let mut top = selection.saturating_sub(1);
-    if top + ROWS > items {
-        top = items.saturating_sub(ROWS);
-    }
+    let top = top_row(s, view, selection);
     let mut right = Line::new();
-    let slots = s.slot_count();
-    let count = if view == View::Slots { slots } else { s.count - slots };
-    if count >= 10 {
-        right.push(&[b'0' + (count / 10 % 10) as u8]);
-    }
-    right.push(&[b'0' + (count % 10) as u8]);
+    let count = if view == View::Slots { s.slot_count() } else { s.files_total };
+    put_number(&mut right, count);
     right.push(match (view, count == 1) {
         (View::Slots, true) => b" slot",
         (View::Slots, false) => b" slots",
