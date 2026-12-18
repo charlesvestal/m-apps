@@ -60,6 +60,7 @@ The drivers are m-bootloader's Rust crate (the `m-bootloader` submodule, `rust/s
 | `kit::load` | Loading an app or the launcher from the card, and META.TXT |
 | `kit::keys`, `kit::textentry` | The whole key matrix, and typing on the piano keys |
 | `kit::audio` | Sound out, polled: fill a half buffer when one comes free |
+| `kit::pot` | The FM-1's VOL knob, polled, 0 to 1023. Not on the SMK-37, where its pin is the screen's clock |
 | `kit::canvas`, `kit::pixel` | The launcher's look, and the 90s look, drawn in RAM and sent as it changes |
 
 Only `core` is there: no allocator, and no `std`.

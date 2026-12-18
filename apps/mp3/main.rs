@@ -2,7 +2,7 @@
 //! Plays the MP3 files in the card's root, one after another, polled, in the look of a 90s desktop player (ui.rs).
 //! OCT- and OCT+ (< and > on the SMK-37) move through the playlist, and a track moved to starts at once; held while
 //! playing, they rewind and fast-forward. PLAY starts and pauses, and on "back" it leaves, as REC (SEQ REC) does from
-//! anywhere.
+//! anywhere. On the FM-1, the VOL knob sets the volume (kit::pot).
 //!
 //! Decoded sound goes into a ring of about 190 ms, and the DMA's half buffers are filled from it (pump()) between every
 //! card read, decode and piece of the screen. Decoding keeps the ring full, and the screen is drawn when it is, so
@@ -21,7 +21,7 @@ use kit::fat::{Entry, Named, Volume};
 use kit::hw::Reg;
 use kit::pixel::{self, Pixel};
 use kit::platform::hal_delay_us;
-use kit::{Aligned, Global, app, card, display, log};
+use kit::{Aligned, Global, app, card, display, log, pot};
 use minimp3::{FrameInfo, MAX_SAMPLES_PER_FRAME, Mp3Dec, mp3dec_decode_frame, mp3dec_init};
 use ui::{Model, NAME_BYTES, Names, PAUSED, PLAYING, STOPPED, Ui};
 
@@ -110,6 +110,8 @@ struct Sound {
     muted: bool,
     primed: bool,
     short_halves: u32,
+    /// The volume from the VOL knob, 0 to 4096 (as it was). None where there's no knob to read: the SMK-37.
+    gain: Option<i32>,
 }
 
 impl Sound {
@@ -132,6 +134,9 @@ impl Sound {
     /// runs short is counted while playing, and the rest of that half is silent.
     #[cfg_attr(target_arch = "pi32v2", optimize(speed))]
     fn pump(&mut self, playing: bool) {
+        if self.gain.is_some() {
+            pot::poll();
+        }
         let level = self.level() as usize;
         let Some(audio) = self.audio.as_mut() else {
             return;
@@ -146,12 +151,27 @@ impl Sound {
         } else if !self.muted && self.primed && playing {
             self.short_halves += 1;
         }
+        // The knob squared, as ears hear loudness, and off at the bottom. It moves from the last half's volume to
+        // this one's across the half, so turning it doesn't click.
+        let from = self.gain.unwrap_or(4096);
+        let to = match (self.gain, pot::value()) {
+            (Some(_), Some(v)) => {
+                let v = (i32::from(v) - 8).max(0);
+                (v * v / 250).min(4096)
+            }
+            _ => from,
+        };
+        if self.gain.is_some() {
+            self.gain = Some(to);
+        }
         let half = audio.half(which);
         let (sound, silence) = half.split_at_mut(2 * n);
-        for frame in sound.chunks_exact_mut(2) {
+        for (i, frame) in sound.chunks_exact_mut(2).enumerate() {
             let [left, right] = self.ring[(self.tail % RING) as usize];
-            frame[0] = i32::from(left) << SAMPLE_SHIFT;
-            frame[1] = i32::from(right) << SAMPLE_SHIFT;
+            // Dividing only while it moves, as decoding needs the time. 4096 is exactly << SAMPLE_SHIFT.
+            let g = if from == to { from } else { from + (to - from) * i as i32 / HALF_FRAMES as i32 };
+            frame[0] = (i32::from(left) * g) >> (12 - SAMPLE_SHIFT);
+            frame[1] = (i32::from(right) * g) >> (12 - SAMPLE_SHIFT);
             self.tail = self.tail.wrapping_add(1);
         }
         silence.fill(0);
@@ -710,6 +730,9 @@ fn main(lsb_mhz: u32) -> i32 {
         return 1;
     }
     board_init(board == 2);
+    if board == 1 {
+        pot::start();
+    }
     display::init(board);
     // Safety: each is claimed here once, and only the player uses them from here on.
     let mut player = unsafe {
@@ -730,6 +753,8 @@ fn main(lsb_mhz: u32) -> i32 {
                 muted: false,
                 primed: false,
                 short_halves: 0,
+                // Quiet until the knob's first reading.
+                gain: if board == 1 { Some(512) } else { None },
             },
             clock,
             keys: Keys { held: 0, repeat_at: 0, long_press: false },
@@ -779,6 +804,10 @@ fn main(lsb_mhz: u32) -> i32 {
         p.ui_now();
         app::feed();
         hal_delay_us(IDLE_POLL_US);
+    }
+    if board == 1 {
+        pot::stop();
+        log!("knob timeouts ", pot::timeouts());
     }
     card::open(lsb_mhz);
     card::finish();
