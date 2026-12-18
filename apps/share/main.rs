@@ -50,6 +50,7 @@ mod smb;
 mod tcp;
 
 use bsp::fm1_time;
+use core::mem::MaybeUninit;
 use cardfs::CardFs;
 use kit::board::{KEY_RECOVERY, board_init, board_keys, board_restore};
 use kit::canvas::Hooks;
@@ -101,7 +102,7 @@ static SERVE: Global<Serve> = Global::new(Serve::new());
 /// Outside the slot, as STRIP is, and set by main.
 // Safety: as STRIP's.
 #[unsafe(link_section = ".dma")]
-static LIST: Global<List> = Global::new(List::new());
+static LIST: Global<MaybeUninit<List>> = Global::new(MaybeUninit::uninit());
 /// WIFI.TXT, as read. Outside the slot, as STRIP is.
 // Safety: as STRIP's.
 #[unsafe(link_section = ".dma")]
@@ -112,7 +113,7 @@ static TEXT: Global<[u8; 4096]> = Global::new([0; 4096]);
 /// Outside the slot, as STRIP is, and set by main.
 // Safety: as STRIP's.
 #[unsafe(link_section = ".dma")]
-static CARD: Global<CardFs> = Global::new(CardFs(Files::new()));
+static CARD: Global<MaybeUninit<CardFs>> = Global::new(MaybeUninit::uninit());
 /// A computer asked Share to leave (SHARE_TEST=leave: cardfs.rs).
 #[cfg(share_leave)]
 pub static LEAVE_ASKED: Global<bool> = Global::new(false);
@@ -256,7 +257,11 @@ fn note(fs: &mut CardFs, lsb: u32, tag: u32, values: &[u32]) {
                 break;
             }
         }
-        while n > 0 && at < line.len() - 2 {
+        // A number and its space only if they fit before the line's end.
+        if at + n + 2 > line.len() {
+            break;
+        }
+        while n > 0 {
             n -= 1;
             line[at] = d[n];
             at += 1;
@@ -266,12 +271,15 @@ fn note(fs: &mut CardFs, lsb: u32, tag: u32, values: &[u32]) {
     }
     line[at] = b'\n';
     card_on(lsb);
-    let size = fs.0.info("SHARELOG.TXT").map(|i| i.size).unwrap_or_else(|_| {
-        let _ = fs.0.create("SHARELOG.TXT", false);
-        0
-    });
-    let _ = fs.0.write("SHARELOG.TXT", size, &line[..at + 1]);
-    let _ = fs.0.flush();
+    let size = match fs.0.info("SHARELOG.TXT") {
+        Ok(i) => Some(i.size),
+        Err(kit::fat::files::Fail::NotFound) => fs.0.create("SHARELOG.TXT", false).ok().map(|_| 0),
+        Err(_) => None,
+    };
+    if let Some(size) = size {
+        let _ = fs.0.write("SHARELOG.TXT", size, &line[..at + 1]);
+        let _ = fs.0.flush();
+    }
     card::close();
 }
 
@@ -287,9 +295,9 @@ fn run(lsb: u32) -> i32 {
     let (tcp, serve, fs, list, text, strip, mut radio) =
         unsafe { (TCP.get(), SERVE.get(), CARD.get(), LIST.get(), TEXT.get(), STRIP.get(), Radio::claim()) };
     strip.forget();
-    // (Nothing clears them before main: see STRIP.)
-    *fs = CardFs(Files::new());
-    *list = List::new();
+    // (Nothing clears them before main: see STRIP. Written whole before any reference to them.)
+    let fs = fs.write(CardFs(Files::new()));
+    let list = list.write(List::new());
     let mut screen = Screen {
         strip, look: Look::new(), model: Model::new(board), on: display::init(board), card: CardOff { lsb, open: false },
     };
@@ -373,13 +381,15 @@ fn run(lsb: u32) -> i32 {
         }
         radio.take_tcp();
         let losses = |st: &tcp::Stats| st.timeouts.wrapping_add(st.fast);
-        let (mut rate, mut slower_at, mut lost_before) = (0usize, 0u32, losses(&tcp.st));
+        let (mut rate, mut slower_at) = (0usize, 0u32);
         let mut steps = 0u32;
         radio.data_rate(RATES[rate]);
         screen.model.ip = radio.address();
         screen.model.clients = 0;
         screen.show(State::Serving);
         tcp.listen(PORT, MSS, MSS);
+        // After listen(), which starts the counts again.
+        let mut lost_before = losses(&tcp.st);
         tcp.ip = screen.model.ip;
         tcp.rand = Some(bsp::fm1_ble::rng32);
         while board_keys() & KEY_RECOVERY != 0 {
@@ -453,9 +463,12 @@ fn run(lsb: u32) -> i32 {
                 let was = rate;
                 if lost >= LOSSES_SLOWER && rate + 1 < RATES.len() {
                     rate += 1;
-                    slower_at = ms;
                 } else if lost == 0 && rate > 0 && ms.wrapping_sub(slower_at) >= SLOWER_MS {
                     rate -= 1;
+                    slower_at = ms;
+                }
+                // Any loss starts the wait for 10 s without one again.
+                if lost > 0 {
                     slower_at = ms;
                 }
                 if rate != was {

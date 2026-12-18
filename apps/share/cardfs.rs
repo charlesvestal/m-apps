@@ -39,8 +39,9 @@ pub(crate) fn filetime(date: u16, time: u16) -> u64 {
     let m = u32::from((date >> 5) & 15).clamp(1, 12);
     let d = u32::from(date & 31).max(1);
     let days = civil(y, m, d) - civil(1601, 1, 1);
-    let secs = u64::from(time >> 11) * 3600 + u64::from((time >> 5) & 63) * 60 + u64::from(time & 31) * 2;
-    mul64(mul64(u64::from(days), 86400) + secs, 10_000_000)
+    // In 32 bits (at most 115,442) and widened after: an inline 64-bit multiply can corrupt registers on this CPU.
+    let secs = u32::from(time >> 11) * 3600 + u32::from((time >> 5) & 63) * 60 + u32::from(time & 31) * 2;
+    mul64(mul64(u64::from(days), 86400) + u64::from(secs), 10_000_000)
 }
 
 fn stat_of(i: &Info, id: u64) -> Stat {
@@ -90,7 +91,7 @@ impl Fs for CardFs {
 
     fn create(&mut self, path: &str, dir: bool) -> Result<(), Status> {
         #[cfg(share_leave)]
-        if path.eq_ignore_ascii_case("LEAVE") {
+        if !dir && path.eq_ignore_ascii_case("LEAVE") {
             crate::LEAVE_ASKED.set(true);
             return Err(ACCESS_DENIED);
         }

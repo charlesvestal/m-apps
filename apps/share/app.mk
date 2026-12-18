@@ -11,6 +11,6 @@ SHARE_TEST ?=
 build/share-test.txt: FORCE
 	@mkdir -p build
 	@echo '$(SHARE_TEST)' | cmp -s - $@ || echo '$(SHARE_TEST)' > $@
-share_CFG := $(if $(SHARE_TEST),--cfg share_leave)
+share_CFG := $(if $(filter leave,$(SHARE_TEST)),--cfg share_leave)
 share_DEPS := build/share-test.txt
 APP_TESTS += tests/share_look_test.py tests/share_smb_test.py tests/share_tcp_test.py tests/share_mdns_test.py tests/share_card_test.py

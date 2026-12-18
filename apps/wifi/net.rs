@@ -262,11 +262,16 @@ fn frame_out(tx: &mut Tx) -> &mut [u8] {
 
 /// Whether a frame (802.11, from its header) is unicast data that isn't one of WPA2's key messages.
 fn plain_data(f: &[u8]) -> bool {
-    if f.len() < 32 || f[0] & 0x0C != 0x08 || f[4] & 1 != 0 {
+    if f.len() < 2 || f[0] & 0x0C != 0x08 {
         return false;
     }
     let h = if f[0] & 0x80 != 0 { 26 } else { 24 };
-    !(f.get(h + 6) == Some(&0x88) && f.get(h + 7) == Some(&0x8E))
+    // The destination: address 3 when the frame goes to the AP (ToDS), else address 1. Group frames stay at 1 Mb/s.
+    let da = if f[1] & 1 != 0 { 16 } else { 4 };
+    if f.len() < h + 8 || f[da] & 1 != 0 {
+        return false;
+    }
+    !(f[h + 6] == 0x88 && f[h + 7] == 0x8E)
 }
 
 /// The frame at frame_out(), len bytes, out; ack: the MAC waits for the receiver's ACK, and retries, each retry a rate
@@ -696,6 +701,8 @@ impl Radio {
             wifi_sta::clear_hw_keys();
         }
         self.s.joined = false;
+        // The next join starts at 1 Mb/s again: its DHCP, and retries that fall as far as 1 Mb/s.
+        DATA_RATE.set(wifi::RATE_CCK1);
     }
 
     /// Leaves it, and turns the radio off as it was found: before an app returns, as what runs next doesn't expect it
@@ -772,14 +779,14 @@ impl Radio {
         DATA_RATE.set(w0);
     }
 
-    /// The radio's start-up, as numbers, for a test build to record: the ops run, BBP and RF-SPI poll timeouts, the VCO scan (found, band,
-    /// comparator word), the calibration's results (scan, trim, mid bank, bank 121, RC codes, TX LO I and Q).
     /// What the supplies were before the radio's start set them (ANA_CON0, 5, 6, 9, WLDO12_AUTO).
     #[allow(dead_code)]
     pub fn power_found(&self) -> [u8; 5] {
         POWER_FOUND.read()
     }
 
+    /// The radio's start-up, as numbers, for a test build to record: the ops run, BBP and RF-SPI poll timeouts, the VCO scan (found, band,
+    /// comparator word), the calibration's results (scan, trim, mid bank, bank 121, RC codes, TX LO I and Q).
     #[allow(dead_code)]
     pub fn figures(&self) -> [u32; 14] {
         let (st, c) = (&self.s.rf.stat, &self.s.rf.rfc);
