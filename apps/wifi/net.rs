@@ -107,7 +107,8 @@ fn power_up() {
 }
 
 /// The 1.3 V supply from its linear regulator onto its DC-DC, as JieLi's power_set_mode does: the DC-DC tuned and
-/// turned on with the regulator still on, 1 ms, then the regulator off. The regulator goes off only once the DC-DC
+/// turned on with the regulator still on, 1 ms, then the regulator off. The tuning is written even when the DC-DC is
+/// on already. The regulator goes off only once the DC-DC
 /// reads back on and no P33 access has failed; otherwise both stay on. A switch a reset cut short (both on) is finished.
 fn dcdc_on() {
     hal_fault_clear();
@@ -119,10 +120,16 @@ fn dcdc_on() {
     if con0 & DCDC13 == 0 {
         p33_or(ANA_CON0, LDO13);
         fm1_time::delay_us(1000);
-        // The whole register, as the SDK writes it: this also clears the WiFi 0.6 V regulator and weak-load bits.
-        p33_write(ANA_CON1, 0x20);
-        p33_write(ANA_CON7, 0xA5);
-        p33_write(ANA_CON8, 0x96);
+    }
+    // The tuning is written every time, also when the DC-DC is on already: a firmware may have left it on with other
+    // tuning. After LOOM-8, Card Share read at 180 to 190 KB/s with that left as found, and 700 to 750 with it
+    // written, with hundreds of segments sent again against none (FM-1, the same spot, 2026-12-18).
+    // ANA_CON1 is the whole register, as the SDK writes it: this also clears the WiFi 0.6 V regulator and weak-load
+    // bits.
+    p33_write(ANA_CON1, 0x20);
+    p33_write(ANA_CON7, 0xA5);
+    p33_write(ANA_CON8, 0x96);
+    if con0 & DCDC13 == 0 {
         p33_or(ANA_CON0, DCDC13);
         fm1_time::delay_us(1000);
     }
