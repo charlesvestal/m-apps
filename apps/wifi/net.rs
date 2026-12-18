@@ -96,6 +96,8 @@ fn power_up() {
     if hal_fault() || vdc14 != 7 || sysvdd != 15 {
         log!("supplies: VDC14 ", vdc14, " SYSVDD ", sysvdd, " (wanted 7 and 15)");
     }
+    // Said already; and app::board() may read the flash, which fails while a fault is set.
+    hal_fault_clear();
     // The DC-DC needs its inductor, which an FM-1 has; an SMK-37 isn't known to, so it stays on the linear regulator.
     if app::board() == 1 {
         dcdc_on();
@@ -120,6 +122,7 @@ fn dcdc_on() {
     let con0 = p33_read(ANA_CON0);
     if hal_fault() {
         log!("supplies: ANA_CON0 unreadable, the 1.3 V supply left as found");
+        hal_fault_clear();
         return;
     }
     if con0 & DCDC13 == 0 {
@@ -142,6 +145,7 @@ fn dcdc_on() {
     if hal_fault() || con0 & DCDC13 == 0 {
         log!("supplies: the DC-DC not seen on, or a P33 access failed (ANA_CON0 ", Hex(con0 as u32, 2),
             "), the regulator left as it is");
+        hal_fault_clear();
         return;
     }
     if con0 & LDO13 != 0 {
@@ -793,7 +797,7 @@ impl Radio {
 
     /// The radio's start-up, as numbers, for a test build to record: the ops run, BBP and RF-SPI poll timeouts, the VCO
     /// scan (found, band, comparator word), the calibration's results (scan, trim, mid bank, bank 121, RC codes, TX LO I
-    /// and Q), and whether it calibrated.
+    /// and Q), and whether calibration was on.
     #[allow(dead_code)]
     pub fn figures(&self) -> [u32; 14] {
         let (st, c) = (&self.s.rf.stat, &self.s.rf.rfc);
