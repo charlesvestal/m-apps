@@ -50,6 +50,7 @@ mod smb;
 mod tcp;
 
 use bsp::fm1_time;
+use core::mem::MaybeUninit;
 use cardfs::CardFs;
 use kit::board::{KEY_RECOVERY, board_init, board_keys, board_restore};
 use kit::canvas::Hooks;
@@ -58,6 +59,7 @@ use kit::hw::{Reg, bit, sync_cpu};
 use kit::platform::{hal_delay_us, hal_timer_clock};
 use kit::{Global, app, card, display, log};
 use net::{Radio, Segments};
+
 use network::Joined;
 use serve::Serve;
 use look::{Look, Model, State, Strip};
@@ -74,6 +76,19 @@ const IP_MAX: usize = 1500;
 /// The screen and the keys, between requests.
 const LOOK_EVERY_MS: u32 = 50;
 const SPEED_EVERY_MS: u32 = 1000;
+/// While data moves, the screen is drawn this often, rather than every look: drawing holds up the network.
+const DRAW_MOVING_MS: u32 = 200;
+/// Data moved this recently counts as moving.
+const MOVING_MS: u32 = 250;
+/// The rates data goes out at, fastest first (TXWI word 0s: OFDM 24 Mb/s, CCK 11, CCK 2). On an FM-1 at -68 to -72
+/// dBm, 24 Mb/s read at 475 KB/s, 11 at 348, 2 at 93, 1 (before) at 71, and 54 lost so much it was slower than 11. A
+/// retry steps down within its kind, but OFDM never down to CCK, so over a poor signal the rate itself steps down.
+const RATES: [u32; 3] = [bsp::fm1_wifi::txwi(1, 4), bsp::fm1_wifi::txwi(0, 3), bsp::fm1_wifi::txwi(0, 1)];
+/// Losses in a second (TCP's timeouts and fast retransmits: each sends again from the segment lost on, so the count of
+/// segments sent again says less) that take the rate down a step.
+const LOSSES_SLOWER: u32 = 2;
+/// A slower rate is kept at least this long, and until a second with no loss.
+const SLOWER_MS: u32 = 10_000;
 /// What the screen may send at a time while serving, so the network isn't kept waiting long.
 const SCREEN_BYTES: u32 = 4096;
 const SHOW_WHY_MS: u32 = 5000;
@@ -84,7 +99,10 @@ const QUIET_MS: u32 = 1000;
 
 static TCP: Global<Tcp> = Global::new(Tcp::new());
 static SERVE: Global<Serve> = Global::new(Serve::new());
-static LIST: Global<List> = Global::new(List::new());
+/// Outside the slot, as STRIP is, and set by main.
+// Safety: as STRIP's.
+#[unsafe(link_section = ".dma")]
+static LIST: Global<MaybeUninit<List>> = Global::new(MaybeUninit::uninit());
 /// WIFI.TXT, as read. Outside the slot, as STRIP is.
 // Safety: as STRIP's.
 #[unsafe(link_section = ".dma")]
@@ -92,7 +110,13 @@ static TEXT: Global<[u8; 4096]> = Global::new([0; 4096]);
 
 // ---- the card ----
 
-static CARD: Global<CardFs> = Global::new(CardFs(Files::new()));
+/// Outside the slot, as STRIP is, and set by main.
+// Safety: as STRIP's.
+#[unsafe(link_section = ".dma")]
+static CARD: Global<MaybeUninit<CardFs>> = Global::new(MaybeUninit::uninit());
+/// A computer asked Share to leave (SHARE_TEST=leave: cardfs.rs).
+#[cfg(share_leave)]
+pub static LEAVE_ASKED: Global<bool> = Global::new(false);
 
 fn card_on(lsb: u32) {
     card::open(lsb);
@@ -213,6 +237,52 @@ fn main(lsb_mhz: u32) -> i32 {
     r
 }
 
+/// SHARE_TEST: numbers, space-separated, as a line at the end of SHARELOG.TXT on the card (made if it isn't there), for
+/// runs from the card's launcher, whose log can't be read: after each join, 1, the clock byte << 16 | LSB, whether it
+/// failed, its step, the signal + 1000, the radio's start-up figures (Radio::figures) and the supplies found
+/// (Radio::power_found); on leaving, 2, the bytes in and out, segments sent again, timeouts, fast retransmits, the
+/// data rate's step and its changes.
+#[cfg(share_leave)]
+fn note(fs: &mut CardFs, lsb: u32, tag: u32, values: &[u32]) {
+    let mut line = [0u8; 200];
+    let mut at = 0;
+    for &v in core::iter::once(&tag).chain(values) {
+        let mut d = [0u8; 10];
+        let (mut n, mut x) = (0, v);
+        loop {
+            d[n] = b'0' + (x % 10) as u8;
+            n += 1;
+            x /= 10;
+            if x == 0 {
+                break;
+            }
+        }
+        // A number and its space only if they fit before the line's end.
+        if at + n + 2 > line.len() {
+            break;
+        }
+        while n > 0 {
+            n -= 1;
+            line[at] = d[n];
+            at += 1;
+        }
+        line[at] = b' ';
+        at += 1;
+    }
+    line[at] = b'\n';
+    card_on(lsb);
+    let size = match fs.0.info("SHARELOG.TXT") {
+        Ok(i) => Some(i.size),
+        Err(kit::fat::files::Fail::NotFound) => fs.0.create("SHARELOG.TXT", false).ok().map(|_| 0),
+        Err(_) => None,
+    };
+    if let Some(size) = size {
+        let _ = fs.0.write("SHARELOG.TXT", size, &line[..at + 1]);
+        let _ = fs.0.flush();
+    }
+    card::close();
+}
+
 fn run(lsb: u32) -> i32 {
     let board = app::board();
     if board == 0 {
@@ -225,6 +295,9 @@ fn run(lsb: u32) -> i32 {
     let (tcp, serve, fs, list, text, strip, mut radio) =
         unsafe { (TCP.get(), SERVE.get(), CARD.get(), LIST.get(), TEXT.get(), STRIP.get(), Radio::claim()) };
     strip.forget();
+    // (Nothing clears them before main: see STRIP. Written whole before any reference to them.)
+    let fs = fs.write(CardFs(Files::new()));
+    let list = list.write(List::new());
     let mut screen = Screen {
         strip, look: Look::new(), model: Model::new(board), on: display::init(board), card: CardOff { lsb, open: false },
     };
@@ -274,6 +347,19 @@ fn run(lsb: u32) -> i32 {
             screen.model.step = step;
             screen.draw(0);
         }, &mut joined);
+        #[cfg(share_leave)]
+        {
+            let f = radio.figures();
+            let p = radio.power_found();
+            let head = [(CLK_SEL.read() & 255) << 16 | lsb, why.is_some() as u32, joined.step as u32, (joined.rssi as i32 + 1000) as u32];
+            let mut all = [0u32; 23];
+            all[..4].copy_from_slice(&head);
+            all[4..18].copy_from_slice(&f);
+            for (a, &b) in all[18..].iter_mut().zip(&p) {
+                *a = u32::from(b);
+            }
+            note(fs, lsb, 1, &all);
+        }
         if let Some(why) = why {
             log!("join: ", why);
             screen.model.why = why;
@@ -294,10 +380,16 @@ fn run(lsb: u32) -> i32 {
             continue;
         }
         radio.take_tcp();
+        let losses = |st: &tcp::Stats| st.timeouts.wrapping_add(st.fast);
+        let (mut rate, mut slower_at) = (0usize, 0u32);
+        let mut steps = 0u32;
+        radio.data_rate(RATES[rate]);
         screen.model.ip = radio.address();
         screen.model.clients = 0;
         screen.show(State::Serving);
         tcp.listen(PORT, MSS, MSS);
+        // After listen(), which starts the counts again.
+        let mut lost_before = losses(&tcp.st);
         tcp.ip = screen.model.ip;
         tcp.rand = Some(bsp::fm1_ble::rng32);
         while board_keys() & KEY_RECOVERY != 0 {
@@ -311,6 +403,7 @@ fn run(lsb: u32) -> i32 {
         let (mut in_before, mut out_before) = (tcp.st.bytes_in, tcp.st.bytes_out);
         let mut flushed = true;
         let (served_at, mut announced) = (radio.now_ms(), 0usize);
+        let (mut moved_at, mut seen, mut drawn) = (0u32, 0u32, radio.now_ms());
         loop {
             let ms = radio.now_ms();
             let us = tcp.ip;
@@ -332,6 +425,11 @@ fn run(lsb: u32) -> i32 {
             let answered = serve.answered;
             serve.poll(tcp, &mut radio.segments(), fs, filetime(ms));
             tcp.poll(&mut radio.segments(), ms);
+            let moved = tcp.st.bytes_in.wrapping_add(tcp.st.bytes_out);
+            if moved != seen {
+                seen = moved;
+                moved_at = ms;
+            }
             if serve.answered != answered {
                 busy_at = ms;
                 flushed = false;
@@ -342,10 +440,13 @@ fn run(lsb: u32) -> i32 {
             if ms.wrapping_sub(looked) < LOOK_EVERY_MS {
                 continue;
             }
-            let since = ms.wrapping_sub(looked);
             looked = ms;
             app::feed();
-            if board_keys() & KEY_RECOVERY != 0 {
+            #[cfg(share_leave)]
+            let asked = LEAVE_ASKED.read();
+            #[cfg(not(share_leave))]
+            let asked = false;
+            if asked || board_keys() & KEY_RECOVERY != 0 {
                 leave = true;
                 break;
             }
@@ -357,6 +458,24 @@ fn run(lsb: u32) -> i32 {
             model.clients = (0..tcp::CONNS).filter(|&i| tcp.conn(i) != 0).count() as u32;
             let dt = ms.wrapping_sub(measured);
             if dt >= SPEED_EVERY_MS {
+                let lost = losses(&tcp.st).wrapping_sub(lost_before);
+                lost_before = losses(&tcp.st);
+                let was = rate;
+                if lost >= LOSSES_SLOWER && rate + 1 < RATES.len() {
+                    rate += 1;
+                } else if lost == 0 && rate > 0 && ms.wrapping_sub(slower_at) >= SLOWER_MS {
+                    rate -= 1;
+                    slower_at = ms;
+                }
+                // Any loss starts the wait for 10 s without one again.
+                if lost > 0 {
+                    slower_at = ms;
+                }
+                if rate != was {
+                    steps += 1;
+                    radio.data_rate(RATES[rate]);
+                    log!("data rate step ", rate, " (", lost, " lost in a second; change ", steps, ")");
+                }
                 let (read, written) =
                     (tcp.st.bytes_out.wrapping_sub(out_before), tcp.st.bytes_in.wrapping_sub(in_before));
                 (model.read_kbs, model.write_kbs) = (read / dt, written / dt);
@@ -367,13 +486,19 @@ fn run(lsb: u32) -> i32 {
                 in_before = in_before.wrapping_add(written / 1024 * 1024);
                 measured = ms;
             }
-            screen.draw(since);
+            if ms.wrapping_sub(moved_at) < MOVING_MS && ms.wrapping_sub(drawn) < DRAW_MOVING_MS {
+                continue;
+            }
+            screen.draw(ms.wrapping_sub(drawn));
+            drawn = ms;
         }
         tcp.reset_all(&mut radio.segments());
         smb::Fs::flush(fs);
         card::close();
         screen.card.open = false;
         let st = tcp.st;
+        #[cfg(share_leave)]
+        note(fs, lsb, 2, &[st.bytes_in, st.bytes_out, st.retransmits, st.timeouts, st.fast, rate as u32, steps]);
         log!("served: in ", st.bytes_in, " B, out ", st.bytes_out, " B, ", serve.answered, " requests, ",
             st.retransmits, " resent, ", st.timeouts, " timeouts, ", serve.refused, " refused, ", st.evicted, " pushed out");
         tcp.forget_all();

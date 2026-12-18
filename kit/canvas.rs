@@ -96,13 +96,20 @@ pub unsafe fn claim() -> &'static mut Canvas {
 
 static BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
+/// x / N, out of line: the compiler makes a division by a constant a 64-bit multiply, and inline among loads one of
+/// those can corrupt registers on this CPU (felucca-bsp's docs/CPU.md).
+#[inline(never)]
+fn per_row(x: u32) -> u32 {
+    x / N as u32
+}
+
 /// Near white at the top, a cool pale blue-grey at the bottom, dithered: the background's colour at a pixel.
 pub fn back(x: i32, y: i32) -> u16 {
     let d = u32::from(BAYER[((y & 3) * 4 + (x & 3)) as usize]);
     let y = y as u32;
-    let r = (246 - y * 22 / N as u32 + d / 2).min(255);
-    let g = (248 - y * 16 / N as u32 + d / 4).min(255);
-    let b = (252 - y * 6 / N as u32 + d / 2).min(255);
+    let r = (246 - per_row(y * 22) + d / 2).min(255);
+    let g = (248 - per_row(y * 16) + d / 4).min(255);
+    let b = (252 - per_row(y * 6) + d / 2).min(255);
     (r >> 3 << 11 | g >> 2 << 5 | b >> 3) as u16
 }
 

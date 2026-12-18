@@ -12,6 +12,8 @@
 //!
 //! No clock of its own: the caller says the time (ms) at each rx() and poll(). Segments go out through [`Wire`].
 
+use kit::mem::copy;
+
 pub const CONNS: usize = 2;
 /// Each connection's receive ring and send ring (powers of two).
 pub const RXB: usize = 32768;
@@ -289,8 +291,8 @@ impl Tcp {
             let at = (c.tx_head + off) & TXM;
             let first = (TXB as u32 - at).min(len);
             let d = hl as usize;
-            p[d..d + first as usize].copy_from_slice(&c.tx[at as usize..(at + first) as usize]);
-            p[d + first as usize..d + len as usize].copy_from_slice(&c.tx[..(len - first) as usize]);
+            copy(&mut p[d..d + first as usize], &c.tx[at as usize..(at + first) as usize]);
+            copy(&mut p[d + first as usize..d + len as usize], &c.tx[..(len - first) as usize]);
         }
         let sum = tcp_sum(ip, s.rip, &p[..(hl + len) as usize]);
         wr16(&mut p[16..], !sum & 0xFFFF);
@@ -543,8 +545,8 @@ impl Tcp {
             }
             let at = (c.rx_head + c.rx_len + gap) & RXM;
             let first = (RXB as u32 - at).min(take);
-            c.rx[at as usize..(at + first) as usize].copy_from_slice(&data[..first as usize]);
-            c.rx[..(take - first) as usize].copy_from_slice(&data[first as usize..take as usize]);
+            copy(&mut c.rx[at as usize..(at + first) as usize], &data[..first as usize]);
+            copy(&mut c.rx[..(take - first) as usize], &data[first as usize..take as usize]);
             if c.ooo_l == c.ooo_r {
                 (c.ooo_l, c.ooo_r) = (l, r);
             } else {
@@ -567,8 +569,8 @@ impl Tcp {
             let at = (c.rx_head + c.rx_len) & RXM;
             let first = (RXB as u32 - at).min(take);
             let src_ = &data[off as usize..(off + take) as usize];
-            c.rx[at as usize..(at + first) as usize].copy_from_slice(&src_[..first as usize]);
-            c.rx[..(take - first) as usize].copy_from_slice(&src_[first as usize..]);
+            copy(&mut c.rx[at as usize..(at + first) as usize], &src_[..first as usize]);
+            copy(&mut c.rx[..(take - first) as usize], &src_[first as usize..]);
             c.rx_len += take;
             c.rcv_nxt = c.rcv_nxt.wrapping_add(take);
             self.st.bytes_in = self.st.bytes_in.wrapping_add(take);
@@ -751,8 +753,8 @@ impl Tcp {
         let n = to.len().min(c.rx_len as usize - off);
         let at = ((c.rx_head as usize) + off) & RXM as usize;
         let first = (RXB - at).min(n);
-        to[..first].copy_from_slice(&c.rx[at..at + first]);
-        to[first..n].copy_from_slice(&c.rx[..n - first]);
+        copy(&mut to[..first], &c.rx[at..at + first]);
+        copy(&mut to[first..n], &c.rx[..n - first]);
         n
     }
 
@@ -796,8 +798,8 @@ impl Tcp {
         }
         let at = ((c.tx_head + c.tx_len) & TXM) as usize;
         let first = (TXB - at).min(n);
-        c.tx[at..at + first].copy_from_slice(&from[..first]);
-        c.tx[..n - first].copy_from_slice(&from[first..n]);
+        copy(&mut c.tx[at..at + first], &from[..first]);
+        copy(&mut c.tx[..n - first], &from[first..n]);
         c.tx_len += n as u32;
         n
     }
