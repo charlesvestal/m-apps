@@ -19,7 +19,7 @@ use crate::wifi_ip::{TCP_AT, WifiIp};
 use crate::wifi_sta::{self, Sta, State as Station};
 use kit::hw::sync_cpu;
 use kit::log::Hex;
-use kit::platform::{flash_init, flash_uid, p33_and, p33_or, p33_read, p33_write};
+use kit::platform::{flash_init, flash_uid, hal_fault, hal_fault_clear, p33_and, p33_or, p33_read, p33_write};
 use kit::{Global, app, log};
 
 const LISTEN_MS: u32 = 150;
@@ -42,10 +42,13 @@ struct Dma {
 }
 
 // ---- the supplies ----
-// M-VAVE's firmware sets up the chip's supplies as it starts (V15's __hw_power_init, read by fm1-base: bsp/chip/
-// fm1_sys.h, the same author's, MPL-2.0); the boot loaders don't. The always-on P33 keeps them across a reset, not a
-// power cycle, so an app started from the card after one ran without them, unless a firmware had set them first: on
-// an FM-1 WiFi then heard far less (fm1-base, 2026-10-23) and Share lost many of the frames it sent (2026-12-17).
+// The radio's start raises the core supplies to what fm1-base sets (bsp/chip/fm1_sys.h, after V15's __hw_power_init,
+// the same author's, MPL-2.0): VDC14 7 (1.60 V) and SYSVDD 15 (1.38 V). That is above what M-VAVE's firmware was
+// measured running at (m-bootloader's docs/STOCK-V15-V16.md: 3 and 9) and above the boot loaders' 3 and 11, and it's
+// what our clocks need: Card Share at 320 MHz crashed within a few card reads at 3 / 11, and lost many of the frames it
+// sent. The always-on P33 keeps these through a software reset, so they stay set for every later app, the boot loader
+// and a firmware started after a reset, until a power cycle. The I/O supply (ANA_CON5) is left as found: 3.5 V from
+// power-on, as the stock firmware runs it.
 
 /// P33: VDC14 [2:0], 1.25 V + 50 mV a level; SYSVDD [3:0], the core's and SRAM's, 0.93 V + 30 mV a level.
 const ANA_CON6: u32 = 0x06;
@@ -55,7 +58,7 @@ const ANA_CON0: u32 = 0x00;
 const ANA_CON1: u32 = 0x01;
 /// Bit 6: VDDOK_DIS.
 const ANA_CON2: u32 = 0x02;
-/// [3:0] VDDIOM, [5:4] VDDIOW, [7:6] VDDIO's drive.
+/// [2:0] VDDIOM, [5:4] VDDIOW: read for power_found only, never written.
 const ANA_CON5: u32 = 0x05;
 /// The DC-DC's bias, duty and oscillator; its V2I, current sense, comparator, zero and ramp.
 const ANA_CON7: u32 = 0x07;
@@ -63,45 +66,75 @@ const ANA_CON8: u32 = 0x08;
 const ANA_KEEP: u32 = 0x16;
 /// The WiFi 1.2 V regulator: 0xC0 automatic.
 const WLDO12_AUTO: u32 = 0x74;
+const LDO13: u8 = 0x04;
+const DCDC13: u8 = 0x08;
 
 /// What the supplies were before power_up (ANA_CON0, 5, 6, 9, WLDO12_AUTO), for a test to see.
 static POWER_FOUND: Global<[u8; 5]> = Global::new([0; 5]);
 
-/// A rail up to `level`, a level each 100 us (never down).
+/// A rail up to `level`, a level each 100 us (never down). The register is read once: a read that timed out (0xff)
+/// is never written back.
 fn raise(address: u32, mask: u8, level: u8) {
-    let mut v = p33_read(address) & mask;
+    let found = p33_read(address);
+    let (base, mut v) = (found & !mask, found & mask);
     while v < level {
         v += 1;
-        p33_write(address, (p33_read(address) & !mask) | v);
+        p33_write(address, base | v);
         fm1_time::delay_us(100);
     }
 }
 
-/// M-VAVE's supplies, as fm1-base sets them (fm1_sys.h fm1_vdc14_raise, fm1_sysvdd_raise, fm1_power_stock): VDC14
-/// 1.60 V and then SYSVDD 1.38 V; the 1.3 V supply onto its DC-DC (the regulator on, 1 ms, the DC-DC on, 1 ms, the
-/// regulator off, 1 ms) and the DC-DC tuned; VDDIOM 4 (3.2 V); the WiFi regulator automatic. Left so after: the firmware
-/// sets the same again.
+/// The supplies for the radio: VDC14 7 and then SYSVDD 15; on an FM-1, the 1.3 V supply onto its DC-DC; the WiFi
+/// regulator automatic. Left so after. Says in the log what didn't take.
 fn power_up() {
+    hal_fault_clear();
     POWER_FOUND.set([p33_read(ANA_CON0), p33_read(ANA_CON5), p33_read(ANA_CON6), p33_read(ANA_CON9),
         p33_read(WLDO12_AUTO)]);
     raise(ANA_CON6, 7, 7);
     raise(ANA_CON9, 15, 15);
-    if p33_read(ANA_CON0) & 0x08 == 0 {
-        p33_or(ANA_CON0, 0x04);
-        fm1_time::delay_us(1000);
-        p33_or(ANA_CON0, 0x08);
-        fm1_time::delay_us(1000);
-        p33_and(ANA_CON0, !0x04);
-        fm1_time::delay_us(1000);
+    let (vdc14, sysvdd) = (p33_read(ANA_CON6) & 7, p33_read(ANA_CON9) & 15);
+    if hal_fault() || vdc14 != 7 || sysvdd != 15 {
+        log!("supplies: VDC14 ", vdc14, " SYSVDD ", sysvdd, " (wanted 7 and 15)");
     }
-    p33_write(ANA_CON1, 0x20);
-    p33_write(ANA_CON7, 0xA5);
-    p33_write(ANA_CON8, 0x96);
-    p33_write(ANA_CON5, (p33_read(ANA_CON5) & 0xC0) | 4);
+    // The DC-DC needs its inductor, which an FM-1 has; an SMK-37 isn't known to, so it stays on the linear regulator.
+    if app::board() == 1 {
+        dcdc_on();
+    }
     p33_or(ANA_CON0, 0x80);
     p33_and(ANA_KEEP, 0xC0);
     p33_or(ANA_CON2, 0x40);
     p33_write(WLDO12_AUTO, 0xC0);
+}
+
+/// The 1.3 V supply from its linear regulator onto its DC-DC, as JieLi's power_set_mode does: the DC-DC tuned and
+/// turned on with the regulator still on, 1 ms, then the regulator off. The regulator goes off only once the DC-DC
+/// reads back on and no P33 access has failed; otherwise both stay on. A switch a reset cut short (both on) is finished.
+fn dcdc_on() {
+    hal_fault_clear();
+    let con0 = p33_read(ANA_CON0);
+    if hal_fault() {
+        log!("supplies: ANA_CON0 unreadable, left on the regulator");
+        return;
+    }
+    if con0 & DCDC13 == 0 {
+        p33_or(ANA_CON0, LDO13);
+        fm1_time::delay_us(1000);
+        // The whole register, as the SDK writes it: this also clears the WiFi 0.6 V regulator and weak-load bits.
+        p33_write(ANA_CON1, 0x20);
+        p33_write(ANA_CON7, 0xA5);
+        p33_write(ANA_CON8, 0x96);
+        p33_or(ANA_CON0, DCDC13);
+        fm1_time::delay_us(1000);
+    }
+    let con0 = p33_read(ANA_CON0);
+    if hal_fault() || con0 & DCDC13 == 0 {
+        log!("supplies: the DC-DC didn't come on (", Hex(con0 as u32, 2), "), left on the regulator");
+        return;
+    }
+    if con0 & LDO13 != 0 {
+        p33_and(ANA_CON0, !LDO13);
+        fm1_time::delay_us(1000);
+    }
 }
 
 // Safety: a NOLOAD section of the slot's linker script, for buffers alone: nothing there is code or the kit's.
