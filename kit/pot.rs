@@ -89,8 +89,12 @@ pub fn timeouts() -> u32 {
     unsafe { STATE.get() }.timeouts
 }
 
-/// Stops the converter. PB6 stays an input, which nothing else drives.
+/// Stops the converter, and lets go of a reading under way and the value, so start() begins afresh. PB6 stays an input,
+/// which nothing else drives.
 pub fn stop() {
     CON.write(0x40);
     CON.write(0);
+    // Safety: one core, polled.
+    let s = unsafe { STATE.get() };
+    (s.reading, s.waited, s.value) = (false, 0, None);
 }
