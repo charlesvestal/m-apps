@@ -87,7 +87,7 @@ const RATES: [u32; 3] = [bsp::fm1_wifi::txwi(1, 4), bsp::fm1_wifi::txwi(0, 3), b
 /// Losses in a second (TCP's timeouts and fast retransmits: each sends again from the segment lost on, so the count of
 /// segments sent again says less) that take the rate down a step.
 const LOSSES_SLOWER: u32 = 2;
-/// A slower rate is kept at least this long, and until a second with no loss.
+/// A slower rate is kept until this long has gone by without a loss.
 const SLOWER_MS: u32 = 10_000;
 /// What the screen may send at a time while serving, so the network isn't kept waiting long.
 const SCREEN_BYTES: u32 = 4096;

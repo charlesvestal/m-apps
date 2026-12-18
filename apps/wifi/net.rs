@@ -104,17 +104,22 @@ fn power_up() {
     p33_and(ANA_KEEP, 0xC0);
     p33_or(ANA_CON2, 0x40);
     p33_write(WLDO12_AUTO, 0xC0);
+    // A fault left set would fail every flash access after this, and the unit's address comes from the flash's ID.
+    if hal_fault() {
+        log!("supplies: a P33 access failed");
+        hal_fault_clear();
+    }
 }
 
 /// The 1.3 V supply from its linear regulator onto its DC-DC, as JieLi's power_set_mode does: the DC-DC tuned and
 /// turned on with the regulator still on, 1 ms, then the regulator off. The tuning is written even when the DC-DC is
-/// on already. The regulator goes off only once the DC-DC
-/// reads back on and no P33 access has failed; otherwise both stay on. A switch a reset cut short (both on) is finished.
+/// on already. The regulator goes off only once the DC-DC reads back on and no P33 access has failed; otherwise it's
+/// left as it is. A switch a reset cut short (both on) is finished.
 fn dcdc_on() {
     hal_fault_clear();
     let con0 = p33_read(ANA_CON0);
     if hal_fault() {
-        log!("supplies: ANA_CON0 unreadable, left on the regulator");
+        log!("supplies: ANA_CON0 unreadable, the 1.3 V supply left as found");
         return;
     }
     if con0 & DCDC13 == 0 {
@@ -135,7 +140,8 @@ fn dcdc_on() {
     }
     let con0 = p33_read(ANA_CON0);
     if hal_fault() || con0 & DCDC13 == 0 {
-        log!("supplies: the DC-DC didn't come on (", Hex(con0 as u32, 2), "), left on the regulator");
+        log!("supplies: the DC-DC not seen on, or a P33 access failed (ANA_CON0 ", Hex(con0 as u32, 2),
+            "), the regulator left as it is");
         return;
     }
     if con0 & LDO13 != 0 {
@@ -785,8 +791,9 @@ impl Radio {
         POWER_FOUND.read()
     }
 
-    /// The radio's start-up, as numbers, for a test build to record: the ops run, BBP and RF-SPI poll timeouts, the VCO scan (found, band,
-    /// comparator word), the calibration's results (scan, trim, mid bank, bank 121, RC codes, TX LO I and Q).
+    /// The radio's start-up, as numbers, for a test build to record: the ops run, BBP and RF-SPI poll timeouts, the VCO
+    /// scan (found, band, comparator word), the calibration's results (scan, trim, mid bank, bank 121, RC codes, TX LO I
+    /// and Q), and whether it calibrated.
     #[allow(dead_code)]
     pub fn figures(&self) -> [u32; 14] {
         let (st, c) = (&self.s.rf.stat, &self.s.rf.rfc);
