@@ -241,14 +241,19 @@ fn parse_package(raw: &[u8; PACKAGE_READ], file_size: u32, board: u32, slot: &mu
         Some(n) if n >= PACKAGE_MIN_PREFIX as u32 && n <= file_size / PACKAGE_BLOCK as u32 => n as usize,
         _ => return false,
     };
-    let mut n = 0;
-    for i in 0..prefix {
+    // Once the identity has ended, the rest are all the sentinel, as far as read. (A file with more after its image
+    // would count more blocks, whose bytes are the image's, so it shows as damaged now rather than at a load.)
+    let (mut n, mut ended) = (0, false);
+    for i in 0..prefix.min(PACKAGE_READ / PACKAGE_BLOCK) {
         let marker = raw[i * PACKAGE_BLOCK + PACKAGE_KEEP];
-        if marker == PACKAGE_SENTINEL || n == IDENTITY_MOST {
-            break;
+        if marker == PACKAGE_SENTINEL {
+            ended = true;
+        } else if ended {
+            return false;
+        } else if n < IDENTITY_MOST {
+            slot.identity[n] = marker.wrapping_sub((i + 1) as u8);
+            n += 1;
         }
-        slot.identity[n] = marker.wrapping_sub(i as u8 + 1);
-        n += 1;
     }
     slot.identity[n] = 0;
     let identity = &slot.identity[..n];
@@ -299,8 +304,13 @@ fn parse_package(raw: &[u8; PACKAGE_READ], file_size: u32, board: u32, slot: &mu
     if list_crc != le16(&head, 2) {
         return false;
     }
-    // flash.bin has to reach the firmware's first sector.
-    let Some(flash_bin) = flash_bin.filter(|r| r.size > FIRST && r.size <= SLOT_FLASH_SIZE) else { return false };
+    // flash.bin has to reach the firmware's first sector, and go only where a load writes: not cut short, or with the
+    // SMK-37's kept sectors missing from it.
+    let Some(flash_bin) =
+        flash_bin.filter(|r| r.size > FIRST && (FIRST..r.size).step_by(SECTOR as usize).all(|a| in_scope(board, a)))
+    else {
+        return false;
+    };
     slot.regions[0] = flash_bin;
     slot.region_count = 1;
     // The others go only where a load writes, on sectors of their own.

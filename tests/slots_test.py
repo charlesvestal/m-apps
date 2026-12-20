@@ -117,8 +117,9 @@ with tempfile.TemporaryDirectory() as folder:
         card.unlink(missing_ok=True)
         subprocess.run([MKFS, '-F', '32', '-s', '8', '-n', 'TEST', '-C', card, str(mib*1024)], check=True, capture_output=True, env=ENV)
 
-    def run(*args, cut=-1, expect=0):
-        done = subprocess.run([host, card, flash, str(cut), *args], capture_output=True, text=True, timeout=120, env=ENV)
+    def run(*args, cut=-1, expect=0, board=2):
+        env = {**ENV, 'SLOTS_BOARD': str(board)}
+        done = subprocess.run([host, card, flash, str(cut), *args], capture_output=True, text=True, timeout=120, env=env)
         assert done.returncode == expect, (args, cut, done.returncode, done.stdout, done.stderr[:400])
         return done.stdout.strip()
 
@@ -330,9 +331,9 @@ with tempfile.TemporaryDirectory() as folder:
                                       (101, 'res.bin', res, 0xd0000)])
     subprocess.run([MMD, '-i', card, '::/MBOOT', '::/MBOOT/SLOTS', f'::/{FOLDER}'], check=True, capture_output=True, env=ENV)
 
-    def put(name, data):
+    def put(name, data, into=FOLDER):
         (folder/'pkg').write_bytes(data)
-        subprocess.run([MCOPY, '-o', '-i', card, folder/'pkg', f'::/{FOLDER}/{name}'], check=True, capture_output=True, env=ENV)
+        subprocess.run([MCOPY, '-o', '-i', card, folder/'pkg', f'::/{into}/{name}'], check=True, capture_output=True, env=ENV)
 
     put('New firmware 1.0.fwsc', good)
     put('Other model.fwsc', package('FM-1_015', [(0, 'flash.bin', bytes(new), None)], prefix=20))
@@ -403,13 +404,13 @@ with tempfile.TemporaryDirectory() as folder:
     # go on past the twentieth block, and the image's own byte after the last can be 0x7d, as the bytes that fill up.
     blank()
     set_flash(unit)
-    subprocess.run([MMD, '-i', card, '::/MBOOT', '::/MBOOT/SLOTS', f'::/{FOLDER}'], check=True, capture_output=True, env=ENV)
+    subprocess.run([MMD, '-i', card, '::/MBOOT', '::/MBOOT/SLOTS', f'::/{FOLDER}', '::/MBOOT/SLOTS/FM1'], check=True, capture_output=True, env=ENV)
 
-    def package_is(members, identity='SMK-37 Pro_016', prefix=36):
-        put('P.fwsc', package(identity, members, prefix))
-        state, shown = run('package', 'P').splitlines()
+    def package_is(members, identity='SMK-37 Pro_016', prefix=36, tail=b'', board=2):
+        put('P.fwsc', package(identity, members, prefix)+tail, FOLDER if board == 2 else 'MBOOT/SLOTS/FM1')
+        state, shown = run('package', 'P', board=board).splitlines()
         if not state.startswith('damaged'):
-            assert shown == f'{identity}\t{prefix}', shown
+            assert shown == f'{identity[:31]}\t{prefix}', shown
         return state
 
     flash_bin = (0, 'flash.bin', bytes(new), None)
@@ -419,11 +420,23 @@ with tempfile.TemporaryDirectory() as folder:
     assert package_is([alike], 'SMK-37 Pro_016', 22) == 'sound 0+5000 all'
     assert package_is([flash_bin], prefix=20) == f'{whole} all'
     assert package_is([flash_bin], prefix=19).startswith('damaged')
+    # More blocks than are read to find the list, and an identity longer than is kept, with no sentinel after it.
+    assert package_is([flash_bin], prefix=100) == f'{whole} all'
+    assert package_is([flash_bin], 'SMK-37 '+'x'*33, prefix=40) == f'{whole} all'
+    # Bytes after the image would count as more blocks: it shows as damaged, not only when it's loaded.
+    for extra in (1, 10, 47, 48, 1000):
+        assert package_is([flash_bin], tail=bytes(extra)).startswith('damaged'), extra
     put('Long.fwsc', package('SMK-37 Elite_49010004', [flash_bin]))
     run('install', 'Long')
     assert get_flash()[FIRST:0x93000] == bytes(new[FIRST:])
     put('Cut.fwsc', package('SMK-37 Pro_016', [flash_bin])[:-32])
     assert run('package', 'Cut').startswith('damaged')
+    # Firmware goes only where a load writes: on the SMK-37 not over its kept sectors, on either board not past them.
+    reach = lambda end: (0, 'flash.bin', bytes(new)+b'\x5a'*(end-len(new)), None)
+    assert package_is([reach(0xc0000)]) == 'sound 0+c0000 all'
+    assert package_is([reach(0xc0800)]).startswith('damaged')
+    assert package_is([reach(0xc3000)]).startswith('damaged')
+    assert package_is([reach(0xff000)]).startswith('damaged')
 
     # Resources go where they say, if it's the firmware's part of the flash and nothing else of the package is there.
     # The others are left out, and the app says so; they never stand in for the firmware, whatever the list's order.
@@ -441,6 +454,16 @@ with tempfile.TemporaryDirectory() as folder:
     for address in (0x1000, 0x50000, 0x92000, 0x94800, 0xbf000, 0xc1000, 0xfe000, 0xff000, 0x100000, 0xfffff000):
         for members in ([flash_bin, res_at(address)], [res_at(address), flash_bin]):
             assert package_is(members) == f'{whole} left-out', hex(address)
+    assert package_is([flash_bin, res_at(0xa1000, 102), res_at(0x50000, 102)]) == f'{whole} a1000+2000 left-out'
+    assert package_is([flash_bin, res_at(0xbe000, data=rng.randbytes(0x2001))]) == f'{whole} left-out'
+    assert package_is([flash_bin, res_at(0xfd000, data=rng.randbytes(0x2001))]) == f'{whole} left-out'
+    assert package_is([flash_bin, (101, 'flash.bin', two, 0xa0000), (101, 'flash.bin', two, None)]) == f'{whole} a0000+2000 left-out'
+    # The FM-1 has no kept sectors in the middle.
+    fm1 = lambda members: package_is(members, 'FM-1_015', prefix=20, board=1)
+    assert fm1([reach(0xc3000)]) == 'sound 0+c3000 all'
+    assert fm1([flash_bin, res_at(0xc0000)]) == f'{whole} c0000+2000 all'
+    assert fm1([reach(0xff000)]) == 'sound 0+ff000 all'
+    assert fm1([reach(0xff800)]).startswith('damaged')
     assert package_is([flash_bin, res_at(0xa0000), res_at(0xa1000), res_at(0xa2000)]) == f'{whole} a0000+2000 a2000+2000 left-out'
     eight = [res_at(0xa0000+i*0x2000) for i in range(8)]
     assert package_is([flash_bin, *eight]) == f'{whole} '+' '.join(f'{0xa0000+i*0x2000:x}+2000' for i in range(5))+' left-out'
