@@ -399,6 +399,62 @@ with tempfile.TemporaryDirectory() as folder:
         assert restorable(slot('Saved')) == restorable(unit), cut
     fsck(after_cut=True)
 
+    # How many blocks the identity is woven into comes from the image's size, not from the bytes there: an identity can
+    # go on past the twentieth block, and the image's own byte after the last can be 0x7d, as the bytes that fill up.
+    blank()
+    set_flash(unit)
+    subprocess.run([MMD, '-i', card, '::/MBOOT', '::/MBOOT/SLOTS', f'::/{FOLDER}'], check=True, capture_output=True, env=ENV)
+
+    def package_is(members, identity='SMK-37 Pro_016', prefix=36):
+        put('P.fwsc', package(identity, members, prefix))
+        state, shown = run('package', 'P').splitlines()
+        if not state.startswith('damaged'):
+            assert shown == f'{identity}\t{prefix}', shown
+        return state
+
+    flash_bin = (0, 'flash.bin', bytes(new), None)
+    alike = (0, 'flash.bin', b'\x7d'*0x5000, None)
+    whole = 'sound 0+93000'
+    assert package_is([flash_bin], 'SMK-37 Elite_49010004') == f'{whole} all'
+    assert package_is([alike], 'SMK-37 Pro_016', 22) == 'sound 0+5000 all'
+    assert package_is([flash_bin], prefix=20) == f'{whole} all'
+    assert package_is([flash_bin], prefix=19).startswith('damaged')
+    put('Long.fwsc', package('SMK-37 Elite_49010004', [flash_bin]))
+    run('install', 'Long')
+    assert get_flash()[FIRST:0x93000] == bytes(new[FIRST:])
+    put('Cut.fwsc', package('SMK-37 Pro_016', [flash_bin])[:-32])
+    assert run('package', 'Cut').startswith('damaged')
+
+    # Resources go where they say, if it's the firmware's part of the flash and nothing else of the package is there.
+    # The others are left out, and the app says so; they never stand in for the firmware, whatever the list's order.
+    two = rng.randbytes(0x2000)
+
+    def res_at(address, kind=101, data=two):
+        return (kind, 'res.bin', data, address)
+
+    assert package_is([flash_bin, res_at(0x93000), res_at(0x95000, 102)]) == f'{whole} 93000+2000 95000+2000 all'
+    assert package_is([res_at(0xea000), flash_bin]) == f'{whole} ea000+2000 all'
+    assert package_is([flash_bin, res_at(None)]) == f'{whole} left-out'
+    # An extra with no address isn't meant for the flash (Shrub's crcs.bin), and an empty one is nothing to write.
+    assert package_is([flash_bin, res_at(0xea000), (102, 'crcs.bin', b'123', None)]) == f'{whole} ea000+2000 all'
+    assert package_is([flash_bin, res_at(None, data=b'')]) == f'{whole} all'
+    for address in (0x1000, 0x50000, 0x92000, 0x94800, 0xbf000, 0xc1000, 0xfe000, 0xff000, 0x100000, 0xfffff000):
+        for members in ([flash_bin, res_at(address)], [res_at(address), flash_bin]):
+            assert package_is(members) == f'{whole} left-out', hex(address)
+    assert package_is([flash_bin, res_at(0xa0000), res_at(0xa1000), res_at(0xa2000)]) == f'{whole} a0000+2000 a2000+2000 left-out'
+    eight = [res_at(0xa0000+i*0x2000) for i in range(8)]
+    assert package_is([flash_bin, *eight]) == f'{whole} '+' '.join(f'{0xa0000+i*0x2000:x}+2000' for i in range(5))+' left-out'
+    assert package_is([res_at(0xea000)]).startswith('damaged'), 'no firmware in it'
+    put('P.fwsc', package('SMK-37 Pro_016', [res_at(None), res_at(0x50000), flash_bin, res_at(0xea000)]))
+    run('install', 'P')
+    expect = bytearray(unit)
+    for at in range(FIRST, END, SECTOR):
+        if in_scope(at):
+            expect[at:at+SECTOR] = b'\xff'*SECTOR
+    expect[FIRST:0x93000] = new[FIRST:]
+    expect[0xea000:0xec000] = two
+    assert get_flash() == bytes(expect), 'the firmware whole, and the one resource with a place'
+
     # More firmware files than the list holds at once (40): the window on them moves down the list and back, every
     # file shows, they don't count against the slots, and a stopped install is found wherever its file is.
     blank()

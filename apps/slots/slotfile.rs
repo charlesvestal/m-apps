@@ -13,8 +13,9 @@
 //!
 //! Firmware packages (NAME.fwsc, short name ending in FWS) in the same folder list beside the slots. Loading one is a
 //! clean install, as a clean-flash image would be: its flash.bin from 0x4000 and its resource and extra regions at
-//! their addresses, and every other sector of the firmware's part erased. What was on the unit is saved as a slot
-//! first, as for any load, so the clean install loses nothing.
+//! their addresses, and every other sector of the firmware's part erased. Resources that name no address, or one
+//! they can't go to, are left out ([`Slot::left_out`]): only the firmware's own installer knows where they go. What
+//! was on the unit is saved as a slot first, as for any load, so the clean install loses nothing.
 //!
 //! Each unit keeps which slot it holds, and a load it hasn't finished, in <8 hex digits of its unique ID>.DAT there.
 //!
@@ -54,6 +55,7 @@ const PACKAGE_DAMAGED: Error = "FIRMWARE FILE IS DAMAGED";
 const PACKAGE_BLOCK: usize = 48;
 const PACKAGE_KEEP: usize = 47;
 const PACKAGE_MIN_PREFIX: usize = 20;
+/// What the woven blocks hold once the identity has ended.
 const PACKAGE_SENTINEL: u8 = 0x7d;
 const PACKAGE_HEAD: usize = 64;
 const PACKAGE_ENTRY: usize = 80;
@@ -63,7 +65,7 @@ const PACKAGE_READ: usize = 4096;
 const TYPE_FLASH: u16 = 0;
 const TYPE_RESOURCES: u16 = 101;
 const TYPE_EXTRA: u16 = 102;
-/// A region's flash address in its entry (fm1-base's tools/fm1pkg_make.py, felucca-bsp's loader).
+/// A region's flash address in its entry (fm1-base's tools/fm1pkg_make.py, felucca-bsp's loader). Zero is none given.
 const REGION_AT: usize = 0x14;
 
 /// What the app gives: where progress shows, and the bootloader's check.
@@ -110,6 +112,8 @@ pub struct Slot {
     pub identity: [u8; IDENTITY_MOST + 1],
     pub regions: [Region; MOST_REGIONS],
     pub region_count: usize,
+    /// A package has resources that an install doesn't write, as they don't say where they go, or can't go there.
+    pub left_out: bool,
     /// A package's woven blocks.
     pub prefix: u32,
 }
@@ -126,6 +130,7 @@ impl Slot {
         identity: [0; IDENTITY_MOST + 1],
         regions: [Region::EMPTY; MOST_REGIONS],
         region_count: 0,
+        left_out: false,
         prefix: 0,
     };
 
@@ -220,13 +225,22 @@ fn package_offset(prefix: u32, image: u32) -> u32 {
 /// Reads a package's identity, header and list from the start of its file, `raw`, into `slot`. The regions' CRCs
 /// are checked before a load (check_data), not here.
 fn parse_package(raw: &[u8; PACKAGE_READ], file_size: u32, board: u32, slot: &mut Slot) -> bool {
-    let mut prefix = 0;
-    while prefix < PACKAGE_MIN_PREFIX || raw[prefix * PACKAGE_BLOCK + PACKAGE_KEEP] == PACKAGE_SENTINEL {
-        prefix += 1;
-        if (prefix + 1) * PACKAGE_BLOCK > PACKAGE_READ {
-            return false;
-        }
+    // Of the woven bytes only the first is inside the header, so it can be read before knowing how many there are.
+    let mut head = [0u8; PACKAGE_HEAD];
+    head[..PACKAGE_KEEP].copy_from_slice(&raw[..PACKAGE_KEEP]);
+    head[PACKAGE_KEEP..].copy_from_slice(&raw[PACKAGE_BLOCK..PACKAGE_HEAD + 1]);
+    enc(0xffff, &mut head);
+    let count = usize::from(le16(&head, 8));
+    let total = le32(&head, 4);
+    if crc16(0, &head[2..]) != le16(&head, 0) || count == 0 || count > PACKAGE_MOST_ENTRIES {
+        return false;
     }
+    // The image's size is without them, so they're the rest of the file. They can't be counted by their values: the
+    // identity can go on past the twentieth, and the image's own bytes can be the same as the sentinel.
+    let prefix = match file_size.checked_sub(total) {
+        Some(n) if n >= PACKAGE_MIN_PREFIX as u32 && n <= file_size / PACKAGE_BLOCK as u32 => n as usize,
+        _ => return false,
+    };
     let mut n = 0;
     for i in 0..prefix {
         let marker = raw[i * PACKAGE_BLOCK + PACKAGE_KEEP];
@@ -243,24 +257,11 @@ fn parse_package(raw: &[u8; PACKAGE_READ], file_size: u32, board: u32, slot: &mu
         return false;
     }
     let image = |i: usize| raw.get(package_offset(prefix as u32, i as u32) as usize).copied();
-    let mut head = [0u8; PACKAGE_HEAD];
-    for (i, h) in head.iter_mut().enumerate() {
-        let Some(b) = image(i) else { return false };
-        *h = b;
-    }
-    enc(0xffff, &mut head);
-    let count = usize::from(le16(&head, 8));
-    let total = le32(&head, 4);
-    if crc16(0, &head[2..]) != le16(&head, 0)
-        || count == 0
-        || count > PACKAGE_MOST_ENTRIES
-        || total.checked_add(prefix as u32).is_none_or(|end| end > file_size)
-    {
-        return false;
-    }
     let mut list_crc = 0;
-    let mut has_flash = false;
-    slot.region_count = 0;
+    let mut flash_bin = None;
+    let mut resources = [Region::EMPTY; PACKAGE_MOST_ENTRIES];
+    let mut resource_count = 0;
+    slot.left_out = false;
     for e in 0..count {
         let mut entry = [0u8; PACKAGE_ENTRY];
         for (i, b) in entry.iter_mut().enumerate() {
@@ -273,35 +274,50 @@ fn parse_package(raw: &[u8; PACKAGE_READ], file_size: u32, board: u32, slot: &mu
         let kind = le16(&entry, 0);
         let (offset, size) = (le32(&entry, 8), le32(&entry, 12));
         let at = match kind {
-            TYPE_FLASH if &entry[64..74] == b"flash.bin\0" => {
-                has_flash = true;
-                0
-            }
+            TYPE_FLASH if &entry[64..74] == b"flash.bin\0" => 0,
             TYPE_RESOURCES | TYPE_EXTRA => le32(&entry, REGION_AT),
             _ => continue,
         };
+        if size == 0 {
+            continue;
+        }
         // A region stays inside the image. (An SMK-37 Pro package's 36 woven blocks reach into flash.bin.)
-        if slot.region_count == MOST_REGIONS
-            || size == 0
-            || offset.checked_add(size).is_none_or(|end| end > total)
-            || at.checked_add(size).is_none_or(|end| end > SLOT_FLASH_SIZE)
-        {
+        if offset.checked_add(size).is_none_or(|end| end > total) {
             return false;
         }
-        slot.regions[slot.region_count] = Region { at, size, offset, crc: le16(&entry, 4) };
-        slot.region_count += 1;
+        let region = Region { at, size, offset, crc: le16(&entry, 4) };
+        if kind == TYPE_FLASH {
+            flash_bin = flash_bin.or(Some(region));
+        } else if at != 0 {
+            resources[resource_count] = region;
+            resource_count += 1;
+        } else if kind == TYPE_RESOURCES {
+            // (An extra with no address isn't for the flash: Shrub's crcs.bin, four bytes for each sector it installs.)
+            slot.left_out = true;
+        }
     }
-    if list_crc != le16(&head, 2) || !has_flash {
+    if list_crc != le16(&head, 2) {
         return false;
     }
-    // flash.bin has to reach the firmware's first sector, and a region what a load writes.
-    let regions = &slot.regions[..slot.region_count];
-    if !regions.iter().any(|r| r.at == 0 && r.size > FIRST)
-        || regions.iter().any(|r| {
-            r.at != 0 && (r.at % SECTOR != 0 || !(r.at..r.at + r.size).step_by(SECTOR as usize).all(|a| in_scope(board, a)))
-        })
-    {
-        return false;
+    // flash.bin has to reach the firmware's first sector.
+    let Some(flash_bin) = flash_bin.filter(|r| r.size > FIRST && r.size <= SLOT_FLASH_SIZE) else { return false };
+    slot.regions[0] = flash_bin;
+    slot.region_count = 1;
+    // The others go only where a load writes, on sectors of their own.
+    for r in &resources[..resource_count] {
+        let fits = slot.region_count < MOST_REGIONS
+            && r.at % SECTOR == 0
+            && r.at.checked_add(r.size).is_some_and(|end| {
+                end <= SLOT_FLASH_SIZE
+                    && (r.at..end).step_by(SECTOR as usize).all(|a| in_scope(board, a))
+                    && slot.regions[..slot.region_count].iter().all(|o| end <= o.at || o.at + o.size <= r.at)
+            });
+        if fits {
+            slot.regions[slot.region_count] = *r;
+            slot.region_count += 1;
+        } else {
+            slot.left_out = true;
+        }
     }
     slot.package = true;
     slot.prefix = prefix as u32;

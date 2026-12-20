@@ -363,8 +363,10 @@ pub fn screen_slot(
     let fitted = canvas::fit(Face::Small, line.as_bytes(), N_I - 24 - 68, &mut room);
     canvas.text(68, 70, Face::Small, fitted, colour, 8);
     if slot.package && !here {
-        let fitted = canvas::fit(Face::Small, b"Makes a slot of it", N_I - 24 - 68, &mut room);
-        canvas.text(68, 86, Face::Small, fitted, DIM, 8);
+        let (text, colour): (&[u8], u16) =
+            if slot.sound && slot.left_out { (b"Without its resources", ORANGE) } else { (b"Makes a slot of it", DIM) };
+        let fitted = canvas::fit(Face::Small, text, N_I - 24 - 68, &mut room);
+        canvas.text(68, 86, Face::Small, fitted, colour, 8);
     }
     for (i, &action) in actions.iter().enumerate() {
         draw_action(canvas, action, slot.package, i, i == selected, if i == selected { held_percent } else { 0 });
