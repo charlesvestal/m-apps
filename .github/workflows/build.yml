@@ -37,7 +37,7 @@ jobs:
         shell: bash
         env:
           RELEASE: pi32v2-1.100.1-2
-          SHA256: 1145344220bcac252a201610f1179e64f4dd6457ae2abb9c0da7ac9e1b7b5cf7
+          SHA256: 47f5ca30e782e077edfa2c35177d3cbc8082d69b23755cd092b22050c9df9af1
         run: |
           name=pi32v2-rust-${RELEASE#pi32v2-}-linux-x64
           cd "$RUNNER_TEMP"
