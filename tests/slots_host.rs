@@ -2,7 +2,8 @@
 //! Runs apps/slots' logic on the computer, with a card image and a flash image. See tests/slots_test.py.
 //!
 //! card, flash, cut after this many changes or -1, then: list | save NAME | load NAME | install NAME | delete NAME |
-//! files (the firmware files, a step at a time down the list and back up, as the screen scrolls)
+//! package NAME (a firmware file as it was read) | files (the firmware files, a step at a time down the list and back
+//! up, as the screen scrolls)
 // The screens' half of the app isn't here, so some of slotfile goes unused.
 #[allow(dead_code)]
 #[path = "../apps/slots/slotfile.rs"]
@@ -213,6 +214,18 @@ fn main() {
             "delete" | "delete-file" => {
                 let i = named_as(&mut s, &args[5], what == "delete-file");
                 s.delete(i).err()
+            }
+            // A firmware file as the app shows it: its identity, what an install writes, and whether it's all of it.
+            "package" => {
+                let i = named_as(&mut s, &args[5], true);
+                let slot = &s.list[i];
+                let regions: Vec<String> =
+                    slot.regions[..slot.region_count].iter().map(|r| format!("{:x}+{:x}", r.at, r.size)).collect();
+                let identity = String::from_utf8_lossy(kit::fat::until_zero(&slot.identity));
+                println!("{} {} {}", if slot.sound { "sound" } else { "damaged" }, regions.join(" "),
+                    if slot.left_out { "left-out" } else { "all" });
+                println!("{identity}\t{}", slot.prefix);
+                save_and_exit(0)
             }
             "files" => {
                 // Down the list a step at a time, the rows around the selection in the window, then back up.

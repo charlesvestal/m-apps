@@ -97,6 +97,10 @@ fn main() {
         save(c, dir, &format!("{board}-9-firmware"));
         screens::screen_slot(c, &s.list[4], board, false, false, &actions, 0, 0);
         save(c, dir, &format!("{board}-10-package"));
+        s.list[4].left_out = true;
+        screens::screen_slot(c, &s.list[4], board, false, false, &actions, 0, 0);
+        save(c, dir, &format!("{board}-10-package-left-out"));
+        s.list[4].left_out = false;
         screens::screen_work(c, b"Installing the firmware", b"A clean install: the rest is erased", true);
         screens::screen_work_progress(c, 40, 100);
         save(c, dir, &format!("{board}-11-install"));
