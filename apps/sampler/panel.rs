@@ -180,9 +180,13 @@ pub fn lights(lit: u64, glow: u64) {
     });
 }
 
-/// The rows of the buttons in `set` in a column, as bits: PA5 is bit 1, and PA8 bit 4.
+/// PLAY's green light, where there's no button: its column, and its row as in rows(). The one at its button is red.
+const GREEN: (usize, u32) = (8, 1 << 1);
+
+/// The rows of the lights of `set` in a column, as bits: PA5 is bit 1, and PA8 bit 4.
 pub fn rows(set: u64, column: usize) -> u32 {
-    let mut rows = 0;
+    let mut rows = if set & PLAY != 0 && column == GREEN.0 { GREEN.1 } else { 0 };
+    let set = set & !PLAY;
     for (i, ids) in FM_MAP.iter().enumerate() {
         // Past the ids there's no button.
         if set >> (ids[column] & 63) & 1 != 0 {

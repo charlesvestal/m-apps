@@ -203,7 +203,8 @@ fn lights() {
         [panel::SEL, panel::HOME, panel::SAVE, panel::PLAY, panel::REC, panel::SEQ, panel::low_key(), panel::high_key()];
     let at = |set: u64| -> Vec<(usize, u32)> { (0..11).map(|c| (c, panel::rows(set, c))).filter(|p| p.1 != 0).collect() };
     // From felucca-bsp's FM1_KEYMAP: the column, and the row's bit (PA5 is bit 1, PA6 bit 2, PA8 bit 4).
-    let want = [(4, 2), (7, 2), (5, 2), (10, 4), (7, 4), (1, 2), (3, 16), (5, 4)];
+    // PLAY's is its green light, where there is no button.
+    let want = [(4, 2), (7, 2), (5, 2), (8, 2), (7, 4), (1, 2), (3, 16), (5, 4)];
     for (button, place) in all.into_iter().zip(want) {
         assert_eq!(at(button), [place]);
     }
