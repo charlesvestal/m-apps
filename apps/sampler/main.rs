@@ -14,6 +14,7 @@
 #![cfg_attr(target_arch = "pi32v2", feature(optimize_attribute))]
 mod call;
 mod engine;
+mod fonts;
 mod look;
 mod panel;
 #[cfg(sampler_test)]
@@ -133,6 +134,7 @@ fn model<'a>(
     (edit, view, detail): (&Edit, &View, &'a Detail),
     (playing, looping): (Option<Playing>, bool),
     (saved, naming, call): (&'a Option<Name>, &'a Naming, &'a Option<Call>),
+    room: u32,
     warning: &'static str,
 ) -> Model<'a> {
     Model {
@@ -148,8 +150,11 @@ fn model<'a>(
         playing: playing.map(|p| p.heard(edit, engine::waiting())),
         looping,
         percent: 0,
+        room,
         saved: saved.as_ref().map_or(&[], Name::bytes),
-        caller: call.as_ref().map_or(&[], Call::from),
+        called: call.is_some(),
+        tag: call.as_ref().map_or(&[], Call::tag),
+        page: call.as_ref().map_or(&[], Call::page),
         purpose: call.as_ref().map_or(&[], Call::purpose),
         name: naming.text(),
         given: naming.given,
@@ -230,6 +235,7 @@ impl Sampler {
             (&self.edit, &self.view, &self.detail),
             (self.playing, self.looping),
             (&self.saved, &self.naming, &self.call),
+            self.room,
             self.warning,
         );
         if now {
@@ -431,7 +437,7 @@ impl Sampler {
         self.warning = "";
         self.lights();
         let edited = (&self.edit, &self.view, &self.detail);
-        let mut m = model(self.state, self.overview, edited, (None, self.looping), (&self.saved, &self.naming, &self.call), "");
+        let mut m = model(self.state, self.overview, edited, (None, self.looping), (&self.saved, &self.naming, &self.call), self.room, "");
         self.screen.all(&m);
         let screen = &mut self.screen;
         let made = self.store.save(&name, &self.edit, self.overview, &mut |percent| {
@@ -600,7 +606,7 @@ fn main(lsb_mhz: u32) -> i32 {
         call: None,
         warning: "",
     };
-    s.show(true);
+    // A firmware's colours come with its call, so nothing is shown until the card is read.
     card::open(lsb_mhz);
     let sectors = card::start_card(lsb_mhz);
     log!("card: ", sectors, " sectors");
@@ -622,9 +628,11 @@ fn main(lsb_mhz: u32) -> i32 {
         Ok(()) => {
             card::fast(lsb_mhz);
             s.screen.card.open = true;
+            s.store.files.set_home(app::folder());
             s.call = Call::read(&mut s.store.files);
             if let Some(c) = &s.call {
                 log!("opened by ", c.from(), " for ", c.purpose());
+                s.screen.look.dress(c.look());
             }
             let mut ok = s.ready();
             while ok.is_ok() || s.state != State::Starting {

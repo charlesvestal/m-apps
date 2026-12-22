@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT
-//! A firmware can open the sampler and be told what came of it. It leaves /MBOOT/CALL.TXT, lines of `name=value`:
-//! `app=SAMPLER`, `from=` the firmware's name, `for=` what the sound is for, and `back=`, its own. The answer is
-//! /MBOOT/REPLY.TXT: `back=` as it was, `result=saved`, `nothing` or `failed`, and `file=` the WAV. Then the call is
-//! taken away, and the unit starts again on its firmware.
+//! A firmware can open the sampler and be told what came of it. It leaves CALL.TXT in the app's folder, lines of
+//! `name=value`, and starts the app from that folder as the launcher does (kit/app.rs's AppLaunch):
+//! - `back=` its own, which the answer gives back
+//! - `from=` its name
+//! - `tag=`, `page=` and `for=` the place that asked, to show: "T3", "EDIT" and "slice"
+//! - `look=` its colours (look.rs's Theme)
+//!
+//! The answer is REPLY.TXT beside it: `back=` as it was, `result=saved`, `nothing` or `failed`, and `file=` the WAV.
+//! Then the call is taken away, and the unit starts again on its firmware.
 use kit::fat::files::{Fail, Files};
 
-const CALL: &str = "/MBOOT/CALL.TXT";
-const REPLY: &str = "/MBOOT/REPLY.TXT";
+const CALL: &str = "./CALL.TXT";
+const REPLY: &str = "./REPLY.TXT";
 const MOST: usize = 384;
 
 pub struct Call {
@@ -22,11 +27,11 @@ fn value<'a>(note: &'a [u8], name: &[u8]) -> &'a [u8] {
 }
 
 impl Call {
-    /// The call for the sampler, if there is one.
+    /// The call, if there is one.
     pub fn read(files: &mut Files) -> Option<Call> {
         let mut c = Call { note: [0; MOST], len: 0 };
         c.len = files.read(CALL, 0, &mut c.note).ok()?;
-        (value(c.text(), b"app") == b"SAMPLER").then_some(c)
+        Some(c)
     }
 
     fn text(&self) -> &[u8] {
@@ -39,6 +44,18 @@ impl Call {
 
     pub fn purpose(&self) -> &[u8] {
         value(self.text(), b"for")
+    }
+
+    pub fn tag(&self) -> &[u8] {
+        value(self.text(), b"tag")
+    }
+
+    pub fn page(&self) -> &[u8] {
+        value(self.text(), b"page")
+    }
+
+    pub fn look(&self) -> &[u8] {
+        value(self.text(), b"look")
     }
 
     /// Answers it. The call goes last: one still there says the sampler never got this far.

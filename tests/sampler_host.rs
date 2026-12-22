@@ -10,6 +10,8 @@ mod call;
 #[path = "../apps/sampler/engine.rs"]
 #[allow(dead_code)]
 mod engine;
+#[path = "../apps/sampler/fonts.rs"]
+mod fonts;
 #[path = "../apps/sampler/look.rs"]
 #[allow(dead_code)]
 mod look;
@@ -412,26 +414,29 @@ fn card(path: &str) {
         assert_eq!(name.bytes(), format!("SMP{:03}.WAV", i + 1).as_bytes());
         assert!(last == 0 || last >= 100, "{last} %");
     }
-    // A firmware's call is read and answered once; one for another app isn't the sampler's.
-    s.files.create("/MBOOT", true).unwrap();
-    assert!(call::Call::read(&mut s.files).is_none());
-    for (app, result, file) in [("OTHER", "", ""), ("SAMPLER", "nothing", ""), ("SAMPLER", "saved", "/samples/SMP005.WAV")] {
+    // A firmware's call is read and answered once, from the folder the app was started from and no other.
+    for (i, folder) in ["/MBOOT/APPS/SAMPLER", "/FM1/FM-1_16/SAMPLER"].into_iter().enumerate() {
+        for (k, _) in folder.match_indices('/').skip(1).chain([(folder.len(), "")]) {
+            s.files.create(&folder[..k], true).unwrap();
+        }
         let back = "loom8://sample?track=7&sound=0&knob=1&engine=7";
-        let note = format!("app={app}\nback={back}\nfrom=LOOM-8 SD\nfor=Track 7, slice\n");
-        let _ = s.files.remove("/MBOOT/CALL.TXT");
-        s.files.create("/MBOOT/CALL.TXT", false).unwrap();
-        s.files.write("/MBOOT/CALL.TXT", 0, note.as_bytes()).unwrap();
-        let Some(c) = call::Call::read(&mut s.files) else {
-            assert_eq!(app, "OTHER");
-            continue;
-        };
-        assert_eq!((app, c.from(), c.purpose()), ("SAMPLER", &b"LOOM-8 SD"[..], &b"Track 7, slice"[..]));
+        let note = format!("back={back}\nfrom=LOOM-8 SD\ntag=T7\npage=EDIT\nfor=slice\nlook=0\n");
+        let at = |name: &str| format!("{folder}/{name}");
+        s.files.create(&at("CALL.TXT"), false).unwrap();
+        s.files.write(&at("CALL.TXT"), 0, note.as_bytes()).unwrap();
+        assert!(call::Call::read(&mut s.files).is_none(), "one for another folder");
+        let cluster = s.files.cluster(folder).unwrap();
+        s.files.set_home(cluster);
+        let c = call::Call::read(&mut s.files).unwrap();
+        assert_eq!([c.from(), c.tag(), c.page(), c.purpose(), c.look()], [&b"LOOM-8 SD"[..], b"T7", b"EDIT", b"slice", b"0"]);
+        let (result, file) = [("nothing", ""), ("saved", "/samples/SMP005.WAV")][i];
         c.answer(&mut s.files, result, file.as_bytes()).unwrap();
         let mut got = [0; 512];
-        let n = s.files.read("/MBOOT/REPLY.TXT", 0, &mut got).unwrap();
+        let n = s.files.read(&at("REPLY.TXT"), 0, &mut got).unwrap();
         assert_eq!(std::str::from_utf8(&got[..n]).unwrap(), format!("back={back}\nresult={result}\nfile={file}\n"));
         assert!(call::Call::read(&mut s.files).is_none());
     }
+    s.files.set_home(0);
     // A card too full for a second copy: it says so, leaves nothing half made, and the take can still be saved whole.
     record(&mut s, &mut o, n);
     let (_, free) = s.files.space().unwrap();
@@ -468,15 +473,35 @@ fn put(to: &mut Picture, p: Piece<'_>) {
     }
 }
 
+/// A firmware's colours are taken on, and what isn't nine of them is left.
+fn themes(m: &Model) {
+    let first = |look: &[u8]| {
+        let (mut strip, mut l) = (Box::new(Strip::new()), Look::new());
+        l.dress(look);
+        let mut at = None;
+        l.pieces(&mut strip, m, &mut |p| _ = at.get_or_insert([p.pixels[0], p.pixels[1]]));
+        at.unwrap()
+    };
+    assert_eq!(first(b"118d 19f0 2ab3 3335 5c79 ae1d f7bf fb6b fe4a"), [0x11, 0x8d]);
+    for bad in [&b""[..], b"118d", b"118d 19f0 2ab3 3335 5c79 ae1d f7bf fb6b", b"118d 19f0 2ab3 3335 5c79 ae1d f7bf fb6b fe4a 1", b"118d 19f0 2ab3 3335 5c79 ae1d f7bf fb6b zzzz"] {
+        assert_eq!(first(bad), first(b""));
+    }
+}
+
 fn screens(dir: &str) {
     let (mut strip, mut look) = (Box::new(Strip::new()), Look::new());
+    // SAMPLER_LOOK: colours for the pictures, as a firmware gives them.
+    let theme = std::env::var("SAMPLER_LOOK").unwrap_or_default();
+    look.dress(theme.as_bytes());
     let mut screen: Picture = vec![[0; 2]; N * N];
     let mut show = |m: &Model, name: &str| {
         look.pieces(&mut strip, m, &mut |p| put(&mut screen, p));
         // Safety: the only use of the canvas at a time.
         let full = unsafe { kit::canvas::claim() };
         let mut whole = vec![[0u8; 2]; N * N];
-        Look::new().pieces(full, m, &mut |p| put(&mut whole, p));
+        let mut again = Look::new();
+        again.dress(theme.as_bytes());
+        again.pieces(full, m, &mut |p| put(&mut whole, p));
         if let Some(i) = (0..N * N).find(|&i| whole[i] != screen[i]) {
             panic!("{name}: ({}, {}) wasn't drawn again", i % N, i / N);
         }
@@ -496,7 +521,7 @@ fn screens(dir: &str) {
     let none = Detail::new();
     let mut m = Model {
         smk: false, state: State::Starting, connected: false, streaming: false, level: 0, overview: &empty, edit: Edit::whole(0),
-        view: View::whole(0), detail: &none, playing: None, looping: false, percent: 0, saved: b"", caller: b"", purpose: b"", name: b"", given: true, piano: (0, 0),
+        view: View::whole(0), detail: &none, playing: None, looping: false, percent: 0, room: 7000 * RATE, saved: b"", called: false, tag: b"", page: b"", purpose: b"", name: b"", given: true, piano: (0, 0),
         warning: "",
     };
     show(&m, "0-starting");
@@ -511,9 +536,10 @@ fn screens(dir: &str) {
         show(&m, "");
     }
     show(&m, "4-level");
-    (m.caller, m.purpose) = (b"LOOM-8 SD", b"Track 7, slice");
+    (m.called, m.tag, m.page, m.purpose) = (true, b"T7", b"EDIT", b"slice");
+    themes(&m);
     show(&m, "4a-called");
-    (m.caller, m.purpose) = (b"", b"");
+    (m.called, m.tag, m.page, m.purpose) = (false, b"", b"", b"");
     show(&m, "");
     // Drum hits that die away, two a second.
     let sound: Vec<u32> = (0..6 * RATE + 4000)
