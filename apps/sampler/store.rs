@@ -195,7 +195,9 @@ impl Store {
             let _ = self.files.remove(path.text());
             return made;
         }
-        gone(self.files.remove(TAKE))
+        // The WAV is whole. A take left behind goes at the next ready().
+        let _ = self.files.remove(TAKE);
+        Ok(())
     }
 
     /// For the test build: a saved file's frames after its header, and its size.

@@ -604,6 +604,9 @@ fn screens(dir: &str) {
     m.state = State::Ready;
     m.saved = b"SMP001.WAV";
     show(&m, "b-saved");
+    (m.saved, m.purpose) = (b"WWWWWWWWWWWWWWWWWWWW.WAV", b"Track 7, a sound with a very long name");
+    show(&m, "b1-saved-long");
+    (m.saved, m.purpose) = (b"SMP001.WAV", b"");
     m.state = State::Failed("No card found");
     show(&m, "c-no-card");
     // The longest there can be.

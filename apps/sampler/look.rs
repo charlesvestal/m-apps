@@ -318,9 +318,13 @@ fn scene<const H: usize>(c: &mut Canvas<H>, s: &Shown, warned: bool) {
 
     match &s.low {
         Low::Words(first, second, level) => {
-            c.text(CARD_X + 4, LOW_Y + 6, Face::Big, first.text(), INK, 8);
-            let x = CARD_X + CARD_W - 4 - text_w(Face::Small, second.text(), 8);
-            c.text(x, LOW_Y + 9, Face::Small, second.text(), DIM, 8);
+            // Side by side: the second has up to half, and the first the rest.
+            let (mut room, mut other) = ([0; 64], [0; 64]);
+            let second = fit(Face::Small, second.text(), CARD_W / 2, &mut room);
+            let w = text_w(Face::Small, second, 8);
+            let first = fit(Face::Big, first.text(), CARD_W - 16 - w, &mut other);
+            c.text(CARD_X + 4, LOW_Y + 6, Face::Big, first, INK, 8);
+            c.text(CARD_X + CARD_W - 4 - w, LOW_Y + 9, Face::Small, second, DIM, 8);
             c.shape(CARD_X, METER_Y, CARD_W, METER_H, 4, TRACK, 16, 1);
             if *level > 0 {
                 let colour = if *level >= CARD_W * 31 / 32 { ORANGE } else { BLUE };

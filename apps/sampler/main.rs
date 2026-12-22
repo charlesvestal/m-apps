@@ -442,7 +442,9 @@ impl Sampler {
             Ok(()) => {
                 log!("saved ", name.bytes(), ", ", self.edit.frames(), " frames");
                 self.saved = Some(name);
-                self.ready()
+                // It's made, whatever the card does next: HOME works from here, and a firmware gets its answer.
+                self.state = State::Ready;
+                if self.call.is_some() { Ok(()) } else { self.ready() }
             }
             Err(e) => {
                 self.state = if e == Fail::Exists { State::Naming } else { State::Edit };

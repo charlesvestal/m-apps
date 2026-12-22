@@ -197,9 +197,9 @@ impl Script {
     /// The next thing, if it's time.
     pub fn step(&mut self, s: &mut Sampler) {
         if s.state == State::Naming {
-            // Kept, or typed when a firmware asked: "ab", at once, and then saved.
+            // Kept, or typed when a firmware asked: "ab", and again after it while that name is taken. Then saved.
             let keys = panel::PIANO_KEYS & panel::PIANO_KEYS.wrapping_neg() * 0b11;
-            panel::inject(if s.call.is_some() && s.naming.given { keys } else { panel::SAVE });
+            panel::inject(if s.call.is_some() && (s.naming.given || !s.warning.is_empty()) { keys } else { panel::SAVE });
             return;
         }
         let (now, clock) = (engine::ms(), clock());

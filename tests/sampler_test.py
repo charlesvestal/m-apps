@@ -4,6 +4,7 @@ ring and editing; takes recorded onto a FAT32 image, whose WAVs are read here; a
 keeps the pictures there, as PPM."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -64,7 +65,7 @@ def screens(host, out):
     out.mkdir(parents=True, exist_ok=True)
     run(host, 'screens', out)
     shots = {p.stem: p.read_bytes() for p in out.glob('*.ppm')}
-    assert len(shots) == 24 and len(set(shots.values())) == 24, sorted(shots)
+    assert len(shots) == 25 and len(set(shots.values())) == 25, sorted(shots)
 
 
 def run(host, *args):
@@ -77,8 +78,12 @@ def run(host, *args):
 with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor() as pool:
     folder = Path(folder)
     program = host_build('sampler_host')
-    parts = [pool.submit(run, program, 'logic'), pool.submit(card, program, folder),
+    parts = [pool.submit(run, program, 'logic'),
              pool.submit(screens, program, Path(sys.argv[1]) if len(sys.argv) > 1 else folder/'screens')]
+    if shutil.which('mformat') and shutil.which('mcopy'):
+        parts.append(pool.submit(card, program, folder))
+    else:
+        print('sampler card SKIPPED: needs mtools')
     for part in parts:
         part.result()
 print('sampler OK')
