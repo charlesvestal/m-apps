@@ -157,7 +157,7 @@ Each app has a folder of its own in `/MBOOT/APPS`, as the Homebrew Channel has t
 /MBOOT/APPS/MP3/...            the app's own files
 ```
 
-`make card BOARD=smk37` (or `fm1`) builds all of that in `build/smk37/card/MBOOT`, for these apps: hello, usbdisk, slots, tone, mp3, unbrick, wifi and share. Copy it to the card's root.
+`make card BOARD=smk37` (or `fm1`) builds all of that in `build/smk37/card/MBOOT`, for these apps: hello, usbdisk, slots, tone, mp3, unbrick, wifi, share and sampler. Copy it to the card's root.
 
 **A first card:** `make starter` builds `build/release/m-apps-sd-card.zip` for someone new to m-apps. It holds the launcher, Card Share, MP3 Player, Slots, Unbricker, USB Disk and WiFi, all one build for both units (`build/any`), with a sample `/WIFI.TXT` and a `README.TXT` on setting up the card (`starter/`). Unpacked onto a FAT32 card's root, it's ready. `make release` makes it too, so CI builds it on every push: a run's `m-apps-sd-card-<commit>` artifact downloads as a zip of the card's root, and a tag's release has `m-apps-sd-card.zip`.
 
@@ -206,11 +206,12 @@ A player in the look of the 90s desktop players: a main window with segment digi
 
 ### sampler
 
-Records what a computer or a phone plays over USB, and saves it as a WAV in `/samples` on the card. FM-1 only, for now. The unit shows up as a USB sound output named FM-1 Sampler: 16-bit stereo at 44.1 kHz, class compliant, so an iPhone works too.
+Records what a computer or a phone plays over USB, and saves it as a WAV in `/samples` on the card. The unit shows up as a USB sound output named FM-1 Sampler or SMK-37 Sampler: 16-bit stereo at 44.1 kHz, class compliant, so an iPhone works too.
 
 - **Recording** goes to the card as it plays, until the card is full, or about 3 hours. Sound waits in RAM for up to 0.7 s while the card is busy.
 - **Editing:** four knobs set the start, the end, the zoom, and stereo or mono. PLAY plays it, SEQ loops it, the lowest key plays from the start and the highest plays the last second. SEL normalizes. REC records over it.
 - **SAVE** suggests the next free name (`SMP001`), or takes one typed on the piano keys (`kit/textentry.rs`).
+- **On the SMK-37,** `<` is HOME, `>` is SAVE, FX is SEL, and K1 to K4 are the knobs. Playback is at full volume, as the volume knob isn't read there. This hasn't been run on an SMK-37 yet.
 - **A firmware can open it** and get the recording back. It leaves `/MBOOT/CALL.TXT`, starts the app from RAM, and reads `/MBOOT/REPLY.TXT` after the restart. The format is in fm1-base's `docs/MAPPS.md`; `apps/sampler/call.rs` is this side. m-bootloader needs no change.
 - **USB and the panel** run in a 10 kHz timer interrupt (`kit/tick.rs`, `kit/usb_audio.rs`), so a slow card write doesn't lose a packet. So the app ends with a reset.
 - **`make SAMPLER_TEST=1`** builds a silent sampler that works its own keys, for checking with a known signal (`tools/sampler_signal.py`) with no one at the unit.

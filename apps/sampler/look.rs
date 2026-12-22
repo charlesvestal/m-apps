@@ -46,6 +46,8 @@ pub enum State {
 
 #[derive(Clone, Copy)]
 pub struct Model<'a> {
+    /// The SMK-37, whose buttons have other names.
+    pub smk: bool,
     pub state: State,
     pub connected: bool,
     pub streaming: bool,
@@ -195,7 +197,9 @@ fn shown(m: &Model) -> Shown {
     let middle = match m.state {
         State::Starting => Line::of(b"Starting"),
         State::Ready if !m.connected => Line::of(b"Connect a computer or phone"),
-        State::Ready if !m.streaming => Line::of(b"Choose FM-1 Sampler as its output"),
+        State::Ready if !m.streaming => {
+            Line::of(b"Choose ").put(if m.smk { b"SMK-37" } else { b"FM-1" }).put(b" Sampler as its output")
+        }
         State::Ready => Line::of(b"Press REC to record"),
         State::Recording if !m.streaming => Line::of(b"Play something to record"),
         State::Failed(why) => Line::of(why.as_bytes()),
@@ -218,15 +222,16 @@ fn shown(m: &Model) -> Shown {
         State::Ready => Low::Words(Line::of(b"Level"), Line::of(m.purpose), level),
         _ => Low::Words(Line::new(), Line::new(), 0),
     };
-    let leave = Line::of(b"HOME ").put(if m.caller.is_empty() { b"leave" } else { b"back to " }).put(m.caller);
+    let (home, save, sel): (&[u8], &[u8], &[u8]) = if m.smk { (b"< ", b"> ", b"FX ") } else { (b"HOME ", b"SAVE ", b"SEL ") };
+    let leave = Line::of(home).put(if m.caller.is_empty() { b"leave" } else { b"back to " }).put(m.caller);
     let (bar, keys) = match m.state {
         State::Ready => (Line::of(b"REC record"), leave),
         State::Recording => (Line::of(b"REC stop"), Line::new()),
         State::Edit => (
             Line::of(if m.playing.is_some() { b"PLAY stop" } else { b"PLAY listen" }).put(b"  REC again"),
-            Line::of(if m.edit.normalize { b"SEL unnormalize" } else { b"SEL normalize" }).put(b"  SAVE save"),
+            Line::of(sel).put(if m.edit.normalize { b"unnormalize  " } else { b"normalize  " }).put(save).put(b"save"),
         ),
-        State::Naming => (Line::of(b"OCT- capitals  OCT+ digits"), Line::of(b"SAVE save  HOME back")),
+        State::Naming => (Line::of(b"OCT- capitals  OCT+ digits"), Line::of(save).put(b"save  ").put(home).put(b"back")),
         State::Failed(_) => (Line::new(), leave),
         _ => (Line::new(), Line::new()),
     };
@@ -304,7 +309,7 @@ fn scene<const H: usize>(c: &mut Canvas<H>, s: &Shown, warned: bool) {
             c.fill(x + w + 2, WAVE_MID - 21, 2, 18, BLUE);
         }
         c.text(x, WAVE_MID - 22, Face::Big, t, INK, 8);
-        let hint = if *given { &b"Type a name, or keep this one"[..] } else { b"The highest key deletes" };
+        let hint = if *given { &b"Type a name, or keep this one"[..] } else { b"The key marked < deletes" };
         centred(c, WAVE_X, COLUMNS as i32, WAVE_MID + 12, Face::Small, &Line::of(hint), DIM);
     }
     if s.middle.n != 0 {

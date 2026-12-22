@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
-//! Records what a computer or a phone plays over USB, where it's a speaker, onto the card. FM-1 only so far.
+//! Records what a computer or a phone plays over USB, where it's a speaker, onto the card.
 //!
 //! REC starts and stops. Then knobs 1 to 4 set the start, the end, the zoom and stereo or mono, SEL normalizes it,
 //! PLAY plays it, SAVE asks for a name, /samples/SMPnnn.WAV if none is typed, and REC records over it. HOME throws it
 //! away, and leaves once there's nothing to throw away. The lowest key plays from the start, and the highest the last
-//! second, to hear the end by; SEQ turns looping on and off. The buttons that do something are lit.
+//! second, to hear the end by; SEQ turns looping on and off. The buttons that do something are lit. On the SMK-37, FX is SEL, < is HOME and > is SAVE.
 //!
 //! A firmware can open it (call.rs): then SAVE, or leaving, goes back there.
 //!
@@ -136,6 +136,7 @@ fn model<'a>(
     warning: &'static str,
 ) -> Model<'a> {
     Model {
+        smk: panel::smk(),
         state,
         connected: engine::connected(),
         streaming: engine::streaming(),
@@ -398,7 +399,7 @@ impl Sampler {
             State::Edit => (
                 if self.playing.is_some() { panel::PLAY } else { 0 } | if self.edit.normalize { panel::SEL } else { 0 }
                     | if self.looping { panel::SEQ } else { 0 },
-                panel::REC | panel::PLAY | panel::SEL | panel::SAVE | panel::HOME | panel::SEQ | panel::LOW_KEY | panel::HIGH_KEY,
+                panel::REC | panel::PLAY | panel::SEL | panel::SAVE | panel::HOME | panel::SEQ | panel::low_key() | panel::high_key(),
             ),
             State::Naming => {
                 let octaves = panel::OCT_DOWN | panel::OCT_UP;
@@ -497,10 +498,10 @@ impl Sampler {
                 if pressed & panel::SEQ != 0 {
                     self.looping ^= true;
                 }
-                if pressed & panel::LOW_KEY != 0 {
+                if pressed & panel::low_key() != 0 {
                     self.start_playing(self.edit.start);
                 }
-                if pressed & panel::HIGH_KEY != 0 {
+                if pressed & panel::high_key() != 0 {
                     self.start_playing(self.edit.end.saturating_sub(take::RATE).max(self.edit.start));
                 }
                 if pressed & panel::PLAY != 0 {
@@ -540,8 +541,11 @@ impl Sampler {
     }
 }
 
-/// The VOL knob squared, as ears hear loudness, and off at the bottom.
+/// The VOL knob squared, as ears hear loudness, and off at the bottom. The SMK-37's isn't read (kit/pot.rs): all of it.
 fn volume() {
+    if panel::smk() {
+        return engine::gain(256);
+    }
     pot::poll();
     if let Some(v) = pot::value() {
         let v = u32::from(v).saturating_sub(8);
@@ -551,12 +555,14 @@ fn volume() {
 
 
 fn main(lsb_mhz: u32) -> i32 {
-    if app::board() != 1 {
-        log!("FM-1 only");
+    let board = app::board();
+    if board != 1 && board != 2 {
+        log!("board?");
         return 1;
     }
-    board_init(false);
-    if !kit::display::init(1) {
+    panel::board(board == 2);
+    board_init(board == 2);
+    if !kit::display::init(board) {
         log!("no screen");
         board_restore();
         return 1;
@@ -596,7 +602,9 @@ fn main(lsb_mhz: u32) -> i32 {
     card::open(lsb_mhz);
     let sectors = card::start_card(lsb_mhz);
     log!("card: ", sectors, " sectors");
-    pot::start();
+    if !panel::smk() {
+        pot::start();
+    }
     #[cfg(sampler_test)]
     selftest::clock_start();
     #[cfg(sampler_test)]
@@ -650,7 +658,9 @@ fn main(lsb_mhz: u32) -> i32 {
         }
     };
     engine::stop();
-    pot::stop();
+    if !panel::smk() {
+        pot::stop();
+    }
     board_restore();
     if lsb_mhz != FROM_ROM_MHZ {
         // The interrupts are this app's now, so what started it can't go on (SPEC §11.8).

@@ -64,7 +64,7 @@ def screens(host, out):
     out.mkdir(parents=True, exist_ok=True)
     run(host, 'screens', out)
     shots = {p.stem: p.read_bytes() for p in out.glob('*.ppm')}
-    assert len(shots) == 21 and len(set(shots.values())) == 21, sorted(shots)
+    assert len(shots) == 24 and len(set(shots.values())) == 24, sorted(shots)
 
 
 def run(host, *args):

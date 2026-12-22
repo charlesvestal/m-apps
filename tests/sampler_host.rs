@@ -198,7 +198,7 @@ fn knobs() {
 /// Each button's light is at its own place, and no other's.
 fn lights() {
     let all =
-        [panel::SEL, panel::HOME, panel::SAVE, panel::PLAY, panel::REC, panel::SEQ, panel::LOW_KEY, panel::HIGH_KEY];
+        [panel::SEL, panel::HOME, panel::SAVE, panel::PLAY, panel::REC, panel::SEQ, panel::low_key(), panel::high_key()];
     let at = |set: u64| -> Vec<(usize, u32)> { (0..11).map(|c| (c, panel::rows(set, c))).filter(|p| p.1 != 0).collect() };
     // From felucca-bsp's FM1_KEYMAP: the column, and the row's bit (PA5 is bit 1, PA6 bit 2, PA8 bit 4).
     let want = [(4, 2), (7, 2), (5, 2), (10, 4), (7, 4), (1, 2), (3, 16), (5, 4)];
@@ -208,7 +208,47 @@ fn lights() {
     assert_eq!(at(0), []);
     // The piano has a light a key.
     assert_eq!(at(panel::PIANO_KEYS).iter().map(|p| p.1.count_ones()).sum::<u32>(), 27);
-    assert_eq!((panel::piano(panel::LOW_KEY), panel::piano(panel::HIGH_KEY)), (1, 1 << 26));
+    assert_eq!((panel::piano(panel::low_key()), panel::piano(panel::high_key())), (1, 1 << 26));
+}
+
+/// The SMK-37's words, rows and keys, against felucca-bsp's boards/smk37/fm1_input.h (pull request 30).
+fn smk37() {
+    use panel::{smk_down, smk_rows, smk_word};
+    // Its columns are kit::keys', and nothing is lit.
+    assert_eq!([0, 7, 8, 15].map(|c| smk_word(c, 0, 0)), [0xfeff_ffff, 0x7fff_ffff, 0xfffe_ffff, 0xff7f_ffff]);
+    // The words m-bootloader lights PLAY and > with, in group 1, and < in group 0.
+    assert_eq!(smk_word(0, 1, panel::PLAY | panel::SAVE | panel::HOME) & 0xffff, !0x1001 & 0xffff);
+    assert_eq!(smk_word(0, 0, panel::PLAY | panel::SAVE | panel::HOME) & 0xffff, !1 & 0xffff);
+    // No light touches the converter's address or a column.
+    for group in 0..2 {
+        assert_eq!(smk_word(3, group, u64::MAX) | 0xffc7, smk_word(3, group, 0) | 0xffc7);
+    }
+    let pins = [(0, 2), (0, 5), (0, 6), (0, 7), (0, 9), (7, 6), (7, 8), (7, 9)];
+    assert_eq!(pins, kit::keys::SMK_ROWS);
+    for (row, (port, pin)) in pins.into_iter().enumerate() {
+        let low = |p: u32| if p == port { !(1u32 << pin) } else { u32::MAX };
+        assert_eq!(smk_rows(low(0), low(7)), 1 << row);
+    }
+    panel::board(true);
+    let at = |cell: u8| {
+        let mut raw = [0; 16];
+        raw[usize::from(cell >> 4)] = 1 << (cell & 15);
+        smk_down(&raw)
+    };
+    let want = [
+        (0x66, panel::OCT_DOWN), (0x36, panel::OCT_UP), (0x85, panel::SEL), (0x96, panel::HOME), (0x56, panel::SAVE),
+        (0x35, panel::SEQ), (0x16, panel::PLAY), (0x46, panel::REC), (0x52, panel::low_key()), (0xe4, panel::high_key()),
+    ];
+    for (cell, button) in want {
+        assert_eq!(at(cell), button);
+    }
+    assert_eq!(panel::piano(at(0xf2)), 1);
+    assert_eq!(panel::piano(at(0x34)), 1 << 26);
+    // Every other cell is nothing: 27 keys, the ends and eight buttons in all.
+    let all = (0..=255u8).filter(|c| c & 15 < 8).map(at).filter(|&m| m != 0);
+    let (count, sum) = all.fold((0, 0), |(n, s), m| (n + 1, s | m));
+    assert_eq!((count, sum.count_ones()), (37, 37));
+    panel::board(false);
 }
 
 fn editing() {
@@ -455,7 +495,7 @@ fn screens(dir: &str) {
     let empty = Overview::new();
     let none = Detail::new();
     let mut m = Model {
-        state: State::Starting, connected: false, streaming: false, level: 0, overview: &empty, edit: Edit::whole(0),
+        smk: false, state: State::Starting, connected: false, streaming: false, level: 0, overview: &empty, edit: Edit::whole(0),
         view: View::whole(0), detail: &none, playing: None, looping: false, percent: 0, saved: b"", caller: b"", purpose: b"", name: b"", given: true, piano: (0, 0),
         warning: "",
     };
@@ -546,6 +586,15 @@ fn screens(dir: &str) {
         (m.name, m.piano) = (name, piano);
         show(&m, "");
     }
+    // The SMK-37's words for the same.
+    (m.smk, m.name, m.piano) = (true, b"Kick", (0, 1 << 10));
+    show(&m, "9c-smk37-typed");
+    m.state = State::Edit;
+    show(&m, "9d-smk37-edit");
+    (m.state, m.streaming) = (State::Ready, false);
+    show(&m, "9e-smk37-not-chosen");
+    (m.smk, m.state, m.streaming, m.name, m.piano) = (false, State::Naming, true, b"", (0, 0));
+    show(&m, "");
     m.warning = "That name is taken";
     show(&m, "");
     m.warning = "";
@@ -573,6 +622,7 @@ fn main() {
             ring();
             knobs();
             lights();
+            smk37();
             editing();
         }
         ["card", image] => card(image),

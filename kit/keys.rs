@@ -40,7 +40,7 @@ const PA: u32 = 0;
 const PH: u32 = 7;
 const SETTLE_US: u32 = 10;
 pub const FM_COLUMNS: usize = 11;
-const SMK_COLUMNS: usize = 16;
+pub const SMK_COLUMNS: usize = 16;
 const NONE: u8 = 0xff;
 
 /// FM-1: the id at each column of rows PA5..PA8; 0..13 buttons, 14..40 the piano keys.
@@ -52,14 +52,14 @@ pub const FM_MAP: [[u8; FM_COLUMNS]; 4] = [
 ];
 const FM_ROWS: [u32; 4] = [5, 6, 7, 8];
 /// SMK-37: each key's second contact (it closes once the key is down), column << 4 | row, for keys 5..31, F3..G5.
-const SMK_KEYS: [u8; PIANO as usize] = [
+pub const SMK_KEYS: [u8; PIANO as usize] = [
     0xf2, 0xe2, 0xc2, 0xa2, 0x82, 0x62, 0x42, 0x22, 0x12, 0x32, 0x33, 0x43, 0x53, 0x63, 0x73, 0x83, 0x93, 0xa3, 0xb3,
     0xc3, 0xd3, 0xe3, 0x23, 0x13, 0x14, 0x24, 0x34,
 ];
 /// SMK-37 buttons: OCTAVE-, OCTAVE+, SEQ PLAY, SEQ REC, <, >.
 const SMK_BUTTONS: [(u8, u32); 6] =
     [(0x66, OCT_DOWN), (0x36, OCT_UP), (0x16, PLAY), (0x46, REC), (0x96, PREV), (0x56, NEXT)];
-const SMK_ROWS: [(u32, u32); 8] = [(PA, 2), (PA, 5), (PA, 6), (PA, 7), (PA, 9), (PH, 6), (PH, 8), (PH, 9)];
+pub const SMK_ROWS: [(u32, u32); 8] = [(PA, 2), (PA, 5), (PA, 6), (PA, 7), (PA, 9), (PH, 6), (PH, 8), (PH, 9)];
 
 struct State {
     smk: bool,

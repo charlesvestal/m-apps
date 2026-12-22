@@ -198,7 +198,7 @@ impl Script {
     pub fn step(&mut self, s: &mut Sampler) {
         if s.state == State::Naming {
             // Kept, or typed when a firmware asked: "ab", at once, and then saved.
-            let keys = 0b11 * panel::LOW_KEY;
+            let keys = panel::PIANO_KEYS & panel::PIANO_KEYS.wrapping_neg() * 0b11;
             panel::inject(if s.call.is_some() && s.naming.given { keys } else { panel::SAVE });
             return;
         }
@@ -326,7 +326,7 @@ impl Script {
             }
             4 => {
                 let _ = engine::watch::take();
-                panel::inject(panel::LOW_KEY);
+                panel::inject(panel::low_key());
                 3000
             }
             5 => {
@@ -345,7 +345,7 @@ impl Script {
             }
             26 => {
                 self.heard(s, "trimming");
-                panel::inject(panel::HIGH_KEY);
+                panel::inject(panel::high_key());
                 4000
             }
             27 => {
@@ -368,7 +368,7 @@ impl Script {
             61 => {
                 let _ = engine::watch::take();
                 log!("loop of ", s.edit.frames(), " frames");
-                panel::inject(panel::LOW_KEY);
+                panel::inject(panel::low_key());
                 2000
             }
             62 => {

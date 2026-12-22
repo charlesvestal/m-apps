@@ -321,7 +321,7 @@ pub fn start() {
     // Safety: the tick hasn't started, and this is the only claim.
     let t = unsafe { TICK.get() };
     let usb = unsafe { kit::usb_audio::claim() };
-    usb.start(false);
+    usb.start(crate::panel::smk());
     t.usb = Some(usb);
     t.audio = kit::audio::start();
     t.panel.start();
@@ -337,6 +337,7 @@ pub fn stop() {
     if let Some(usb) = &mut t.usb {
         usb.stop();
     }
+    t.panel.stop();
     drop(t.audio.take());
 }
 
