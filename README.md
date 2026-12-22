@@ -213,7 +213,7 @@ Records what a computer or a phone plays over USB, and saves it as a WAV in `/sa
 - **SAVE** suggests the next free name (`SMP001`), or takes one typed on the piano keys (`kit/textentry.rs`).
 - **On the SMK-37,** `<` is HOME, `>` is SAVE, FX is SEL, and K1 to K4 are the knobs. Playback is at full volume, as the volume knob isn't read there. This hasn't been run on an SMK-37 yet.
 - **A firmware can open it** and get the recording back. It leaves `CALL.TXT` in the app's folder, starts the app from RAM, telling it that folder as the launcher does, and reads `REPLY.TXT` there after the restart. The call can give the firmware's colours and the track, page and sound that asked, which the sampler then shows. The format is in fm1-base's `docs/MAPPS.md`; `apps/sampler/call.rs` is this side. m-bootloader needs no change.
-- **USB and the panel** run in a 10 kHz timer interrupt (`kit/tick.rs`, `kit/usb_audio.rs`), so a slow card write doesn't lose a packet. So the app ends with a reset.
+- **USB and the panel** run in a 10 kHz timer interrupt (`kit/tick.rs`, `kit/usb_audio.rs`), so a slow card write doesn't lose a packet. HOME goes back to the launcher, or restarts into the firmware that opened it.
 - **`make SAMPLER_TEST=1`** builds a silent sampler that works its own keys, for checking with a known signal (`tools/sampler_signal.py`) with no one at the unit.
 
 ### jpeg

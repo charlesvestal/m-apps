@@ -42,8 +42,6 @@ const EDIT_EVERY_MS: u32 = 15;
 /// Written to the card at a time while recording: 8 to 32 KB.
 const LEAST: u32 = 2048;
 const MOST: u32 = 8192;
-/// The rate app_start gives when the ROM started the app: then returning leaves the log to be read.
-const FROM_ROM_MHZ: u32 = 48;
 
 // What's big, all zeros, so none of it is in the file.
 static STORE: Global<Store> = Global::new(Store::new());
@@ -667,13 +665,14 @@ fn main(lsb_mhz: u32) -> i32 {
             0
         }
     };
+    let called = s.call.is_some();
     engine::stop();
     if !panel::smk() {
         pot::stop();
     }
     board_restore();
-    if lsb_mhz != FROM_ROM_MHZ {
-        // The interrupts are this app's now, so what started it can't go on (SPEC §11.8).
+    if called {
+        // The firmware is no longer in RAM: it starts again. The card's launcher is, and gets the app back.
         app::guard(false);
         hal_reset();
     }

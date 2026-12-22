@@ -5,7 +5,7 @@
 //! audio has a packet every millisecond, and a card can be busy for a hundred. The timer's and the interrupt
 //! controller's registers are felucca-bsp's (chip/fm1_timer.h, chip/fm1_irq.h; MPL-2.0).
 //!
-//! An app that has started a tick resets rather than returning to what started it (m-bootloader's docs/SPEC.md §11.8).
+//! stop() puts the interrupts back as start() found them, so that an app can return to the card's launcher after it.
 //! The function runs on the exception stack, so the app's app.mk gives that room: `<name>_EXCEPTION_STACK := 0x1000`.
 //! It must not use what the rest of the app does: hal_delay_us()'s timer, the card, the screen.
 use crate::Global;
@@ -34,10 +34,18 @@ const PRIORITY: u32 = 4;
 
 static HANDLER: Global<Option<fn()>> = Global::new(None);
 static ON: Global<bool> = Global::new(false);
+/// What start() changed, for stop(): the interrupt controller's words, the vector and the CPU's icfg.
+#[cfg(target_arch = "pi32v2")]
+static FOUND: Global<[u32; ICFG_WORDS + 2]> = Global::new([0; ICFG_WORDS + 2]);
 
 #[cfg(target_arch = "pi32v2")]
 unsafe extern "C" {
     fn app_tick_entry();
+}
+
+#[cfg(target_arch = "pi32v2")]
+fn word(a: usize) -> *mut u32 {
+    core::ptr::with_exposed_provenance_mut(a)
 }
 
 /// Called by kit/start.S.
@@ -57,17 +65,21 @@ pub fn start(hz: u32, f: fn()) {
     PERIOD.write(CLOCK_HZ / hz);
     #[cfg(target_arch = "pi32v2")]
     {
-        let word = |a: usize| core::ptr::with_exposed_provenance_mut::<u32>(a);
+        let mut found = [0; ICFG_WORDS + 2];
         // Safety: the vector table and the interrupt controller. Nothing the ROM or a bootloader left on may come in
         // once interrupts are: their code is gone.
         unsafe {
             for n in 0..ICFG_WORDS {
                 let p = word(ICFG + 4 * n);
+                found[n] = p.read_volatile();
                 p.write_volatile(if n == 0 { p.read_volatile() & EXCEPTION } else { 0 });
             }
+            found[ICFG_WORDS] = word(VECTORS + 4 * IRQ).read_volatile();
+            core::arch::asm!("{0} = icfg", out(reg) found[ICFG_WORDS + 1]);
             word(VECTORS + 4 * IRQ).write_volatile(app_tick_entry as *const () as usize as u32);
             word(ICFG + 4 * (IRQ / 8)).write_volatile((PRIORITY << 1 | 1) << (IRQ % 8 * 4));
         }
+        FOUND.set(found);
     }
     CON.write(RUN);
     ON.set(true);
@@ -95,9 +107,26 @@ pub fn alone<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
+/// No more ticks, and the interrupts off and as they were.
 pub fn stop() {
+    let was_on = ON.read();
     ON.set(false);
     crate::hw::irq_off();
     CON.write(PENDING);
     sync_cpu();
+    #[cfg(target_arch = "pi32v2")]
+    if was_on {
+        let found = FOUND.read();
+        // Safety: what start() read there, and interrupts are off.
+        unsafe {
+            for (n, &v) in found[..ICFG_WORDS].iter().enumerate() {
+                word(ICFG + 4 * n).write_volatile(v);
+            }
+            word(VECTORS + 4 * IRQ).write_volatile(found[ICFG_WORDS]);
+            core::arch::asm!("icfg = {0}", "csync", in(reg) found[ICFG_WORDS + 1]);
+        }
+        sync_cpu();
+    }
+    #[cfg(not(target_arch = "pi32v2"))]
+    let _ = was_on;
 }
